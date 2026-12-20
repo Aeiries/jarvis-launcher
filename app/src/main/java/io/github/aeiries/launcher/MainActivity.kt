@@ -165,12 +165,71 @@ class MainActivity : Activity() {
                     if (vx < 0) switchPage(currentPage + 1) else switchPage(currentPage - 1)
                     return true
                 }
+                if (vy < -350 && kotlin.math.abs(vy) > kotlin.math.abs(vx)) {
+                    showDrawer()
+                    return true
+                }
                 return false
             }
         })
         homeGrid.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            private var downX = 0f
+            private var downY = 0f
+            private var pending: Runnable? = null
+
             override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
                 flingDetector.onTouchEvent(e)
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = e.x; downY = e.y
+                        val r = Runnable {
+                            // Long-press on EMPTY grid space opens the home menu.
+                            // (On an app, the app's own long-press menu wins.)
+                            if (rv.findChildViewUnder(downX, downY) == null) showHomeMenu()
+                        }
+                        pending = r
+                        rv.postDelayed(r, 480)
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (kotlin.math.abs(e.x - downX) > 24 || kotlin.math.abs(e.y - downY) > 24) {
+                            pending?.let { rv.removeCallbacks(it) }
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        pending?.let { rv.removeCallbacks(it) }
+                    }
+                }
+                return false
+            }
+        })
+        // Long-press on the clock header, page dots, or dock gaps opens the menu too.
+        val pressDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onLongPress(e: MotionEvent) {
+                showHomeMenu()
+            }
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (vy < -350) {
+                    showDrawer(); return true
+                }
+                return false
+            }
+        })
+        val pressListener = View.OnTouchListener { _, e -> pressDetector.onTouchEvent(e); false }
+        clockLayout.setOnTouchListener(pressListener)
+        pageDots.setOnTouchListener(pressListener)
+        findViewById<View>(R.id.dockBar).setOnTouchListener(pressListener)
+        // Swipe down in the drawer closes it.
+        val drawerSwipe = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (vy > 350 && kotlin.math.abs(vy) > kotlin.math.abs(vx)) {
+                    hideDrawer(); return true
+                }
+                return false
+            }
+        })
+        drawerGrid.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+                drawerSwipe.onTouchEvent(e)
                 return false
             }
         })
