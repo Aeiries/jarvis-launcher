@@ -10,6 +10,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -45,6 +47,7 @@ class MainActivity : Activity() {
         private const val KEY_WIDGETS = "widget_ids"
         private const val KEY_OLD_WIDGET = "widget_id"
         private const val KEY_FOLDERS = "folders_json"
+        private const val KEY_PAGES = "home_pages_json"
         private const val KEY_COLUMNS = "columns"
         private const val KEY_LABELS = "labels_on"
         private const val KEY_CLOCK = "clock_on"
@@ -74,6 +77,9 @@ class MainActivity : Activity() {
     private var allApps: List<AppEntry> = emptyList()
     private val entryByKey = HashMap<String, AppEntry>()
     private var folders: MutableList<Folder> = mutableListOf()
+    private var pages: MutableList<MutableList<String>> = mutableListOf()
+    private var currentPage: Int = 0
+    private lateinit var pageDots: TextView
 
     private lateinit var homeAdapter: CellAdapter
     private lateinit var drawerAdapter: CellAdapter
@@ -99,6 +105,7 @@ class MainActivity : Activity() {
         dockRow = findViewById(R.id.dockRow)
         widgetStack = findViewById(R.id.widgetStack)
         searchInput = findViewById(R.id.searchInput)
+        pageDots = findViewById(R.id.pageDots)
         clockLayout = findViewById(R.id.clockLayout)
         clockTime = findViewById(R.id.clockTime)
         clockDate = findViewById(R.id.clockDate)
@@ -151,6 +158,22 @@ class MainActivity : Activity() {
         })
 
         folders = loadFolders()
+        pages = loadPages()
+        val flingDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (kotlin.math.abs(vx) > kotlin.math.abs(vy) && kotlin.math.abs(vx) > 350) {
+                    if (vx < 0) switchPage(currentPage + 1) else switchPage(currentPage - 1)
+                    return true
+                }
+                return false
+            }
+        })
+        homeGrid.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+                flingDetector.onTouchEvent(e)
+                return false
+            }
+        })
         migrateOldWidgetPref()
         loadApps()
         restoreWidgets()
@@ -233,8 +256,8 @@ class MainActivity : Activity() {
     }
 
     private fun bindHome() {
-        var tokens = savedList(KEY_HOME)
-        if (tokens.isEmpty()) {
+        var tokens = homeTokens()
+        if (tokens.isEmpty() && currentPage == 0) {
             val seed = listOf(
                 "com.google.android.dialer", "com.google.android.apps.messaging",
                 "com.android.chrome", "com.sec.android.app.camera",
@@ -243,7 +266,7 @@ class MainActivity : Activity() {
                 "com.sec.android.gallery3d", "com.android.settings"
             )
             tokens = seed.filter { entryByKey.containsKey(it) }.toMutableList()
-            saveList(KEY_HOME, tokens)
+            setHomeTokens(tokens)
         }
         val cells = ArrayList<Cell>()
         for (token in tokens) {
@@ -260,6 +283,7 @@ class MainActivity : Activity() {
             }
         }
         homeAdapter.replace(cells)
+        updatePageDots()
     }
 
     private fun bindDock() {
@@ -322,6 +346,74 @@ class MainActivity : Activity() {
         } else {
             entryByKey[cell.token]?.let { showEntryMenu(it, Place.HOME) }
         }
+    }
+
+    // ---------- home screens (pages) ----------
+
+    private fun loadPages(): MutableList<MutableList<String>> {
+        val raw = prefs.getString(KEY_PAGES, "") ?: ""
+        if (raw.isNotEmpty()) {
+            try {
+                val arr = JSONArray(raw)
+                val out = mutableListOf<MutableList<String>>()
+                for (i in 0 until arr.length()) {
+                    val page = arr.getJSONArray(i)
+                    val tokens = mutableListOf<String>()
+                    for (j in 0 until page.length()) tokens.add(page.getString(j))
+                    out.add(tokens)
+                }
+                if (out.isNotEmpty()) return out
+            } catch (e: Exception) {
+                // fall through to migration
+            }
+        }
+        // First v1.2 run: whatever the single home screen held becomes screen 1.
+        val legacy = savedList(KEY_HOME)
+        return mutableListOf(legacy)
+    }
+
+    private fun savePages() {
+        val arr = JSONArray()
+        for (page in pages) arr.put(JSONArray(page))
+        prefs.edit().putString(KEY_PAGES, arr.toString()).apply()
+    }
+
+    private fun homeTokens(): MutableList<String> {
+        if (pages.isEmpty()) pages.add(mutableListOf())
+        if (currentPage !in pages.indices) currentPage = 0
+        return pages[currentPage]
+    }
+
+    private fun setHomeTokens(tokens: List<String>) {
+        if (pages.isEmpty()) pages.add(mutableListOf())
+        if (currentPage !in pages.indices) currentPage = 0
+        pages[currentPage] = tokens.toMutableList()
+        savePages()
+    }
+
+    private fun switchPage(target: Int) {
+        if (target !in pages.indices || target == currentPage) return
+        val dir = if (target > currentPage) -1 else 1
+        homeGrid.animate()
+            .translationX(dir * homeGrid.width * 0.25f)
+            .alpha(0f)
+            .setDuration(110)
+            .withEndAction {
+                currentPage = target
+                bindHome()
+                homeGrid.translationX = -dir * homeGrid.width * 0.25f
+                homeGrid.animate().translationX(0f).alpha(1f).setDuration(140).start()
+            }
+            .start()
+    }
+
+    private fun updatePageDots() {
+        if (pages.size <= 1) {
+            pageDots.visibility = View.GONE
+            return
+        }
+        pageDots.visibility = View.VISIBLE
+        pageDots.text = pages.indices.joinToString("  ") { if (it == currentPage) "●" else "○" }
     }
 
     // ---------- folders ----------
@@ -423,10 +515,10 @@ class MainActivity : Activity() {
                         val folder = Folder("f${System.currentTimeMillis()}", name, mutableListOf(entry.key))
                         folders.add(folder)
                         saveFolders()
-                        val home = savedList(KEY_HOME)
+                        val home = homeTokens()
                         val token = "folder:${folder.id}"
                         if (!home.contains(token)) {
-                            home.add(token); saveList(KEY_HOME, home)
+                            home.add(token); setHomeTokens(home)
                         }
                         bindHome()
                         hideDrawer()
@@ -437,10 +529,10 @@ class MainActivity : Activity() {
                         folder.keys.add(entry.key)
                         saveFolders()
                     }
-                    val home = savedList(KEY_HOME)
+                    val home = homeTokens()
                     val token = "folder:${folder.id}"
                     if (!home.contains(token)) {
-                        home.add(token); saveList(KEY_HOME, home)
+                        home.add(token); setHomeTokens(home)
                     }
                     bindHome()
                     hideDrawer()
@@ -461,9 +553,8 @@ class MainActivity : Activity() {
                     2 -> {
                         folders.remove(folder)
                         saveFolders()
-                        val home = savedList(KEY_HOME)
-                        home.remove("folder:${folder.id}")
-                        saveList(KEY_HOME, home)
+                        for (page in pages) page.remove("folder:${folder.id}")
+                        savePages()
                         bindHome()
                     }
                 }
@@ -480,6 +571,7 @@ class MainActivity : Activity() {
         when (place) {
             Place.HOME -> {
                 options.add("Remove from home")
+                if (pages.size > 1) options.add("Move to screen…")
                 options.add("Add to folder…")
             }
             Place.DOCK -> options.add("Remove from dock")
@@ -498,17 +590,30 @@ class MainActivity : Activity() {
             .setItems(options.toTypedArray()) { _, which ->
                 when (options[which]) {
                     "Remove from home" -> {
-                        val list = savedList(KEY_HOME); list.remove(entry.key)
-                        saveList(KEY_HOME, list); bindHome()
+                        val list = homeTokens(); list.remove(entry.key)
+                        setHomeTokens(list); bindHome()
+                    }
+                    "Move to screen…" -> {
+                        val targets = pages.indices.filter { it != currentPage }
+                        val labels = targets.map { "Screen ${it + 1}" }
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Move ${entry.label} to…")
+                            .setItems(labels.toTypedArray()) { _, which ->
+                                val from = homeTokens(); from.remove(entry.key)
+                                setHomeTokens(from)
+                                pages[targets[which]].add(entry.key)
+                                savePages(); bindHome()
+                            }
+                            .show()
                     }
                     "Remove from dock" -> {
                         val list = savedList(KEY_DOCK); list.remove(entry.key)
                         saveList(KEY_DOCK, list); bindDock()
                     }
                     "Add to home" -> {
-                        val list = savedList(KEY_HOME)
+                        val list = homeTokens()
                         if (!list.contains(entry.key)) {
-                            list.add(entry.key); saveList(KEY_HOME, list); bindHome()
+                            list.add(entry.key); setHomeTokens(list); bindHome()
                         }
                         hideDrawer()
                     }
@@ -534,19 +639,43 @@ class MainActivity : Activity() {
     }
 
     private fun showHomeMenu() {
-        val options = arrayOf("Add widget", "Remove a widget", "Wallpaper", "Launcher settings")
+        val options = mutableListOf("Add widget", "Remove a widget", "Add a screen")
+        if (pages.size > 1) options.add("Remove this screen")
+        options.add("Wallpaper")
+        options.add("Launcher settings")
         AlertDialog.Builder(this)
             .setTitle("Jarvis Launcher")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> pickWidget()
-                    1 -> removeWidgetFlow()
-                    2 -> try {
+            .setItems(options.toTypedArray()) { _, which ->
+                when (options[which]) {
+                    "Add widget" -> pickWidget()
+                    "Remove a widget" -> removeWidgetFlow()
+                    "Add a screen" -> {
+                        pages.add(mutableListOf())
+                        savePages()
+                        switchPage(pages.size - 1)
+                        Toast.makeText(
+                            this,
+                            "Screen ${pages.size} added — long-press apps in the drawer and choose \"Add to home\" to fill it, or move apps from another screen.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    "Remove this screen" -> {
+                        val items = homeTokens().toList()
+                        pages.removeAt(currentPage)
+                        if (items.isNotEmpty()) {
+                            // Nothing gets lost: its apps move to the first screen.
+                            pages[0].addAll(items.filter { !pages[0].contains(it) })
+                        }
+                        savePages()
+                        if (currentPage >= pages.size) currentPage = pages.size - 1
+                        bindHome()
+                    }
+                    "Wallpaper" -> try {
                         startActivity(Intent(Intent.ACTION_SET_WALLPAPER))
                     } catch (e: Exception) {
                         Toast.makeText(this, "Open Gallery to change the wallpaper", Toast.LENGTH_SHORT).show()
                     }
-                    3 -> startActivity(Intent(this, SettingsActivity::class.java))
+                    "Launcher settings" -> startActivity(Intent(this, SettingsActivity::class.java))
                 }
             }
             .show()

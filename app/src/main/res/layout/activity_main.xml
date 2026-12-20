@@ -74,6 +74,18 @@
             android:padding="8dp"
             android:clipToPadding="false" />
 
+        <TextView
+            android:id="@+id/pageDots"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:textColor="#FFD97A"
+            android:textSize="10sp"
+            android:letterSpacing="0.3"
+            android:visibility="gone" />
+
         <!-- Dock -->
         <LinearLayout
             android:id="@+id/dockBar"
