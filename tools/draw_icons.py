@@ -12,68 +12,96 @@ EDGE = (7, 28, 48)        # deep steel edge
 GOLD = (255, 207, 77)     # bright armor gold
 BR = (126, 226, 255)      # arc-reactor cyan (accent color)
 RING = (94, 214, 255)     # reactor ring
-W = 34                    # fine HUD line weight (Holo HUD style)
+W = 22                    # thin HUD outline weight (Holo HUD style)
 
 OUTDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                       "app", "src", "main", "res", "drawable-xxxhdpi")
 OUTDIR = os.path.normpath(OUTDIR)
 os.makedirs(OUTDIR, exist_ok=True)
 
+_PLATE = None
+
 def base():
-    # dark glass plate with a soft vertical gradient
-    img = Image.new("RGBA", (S, S), (3, 10, 18, 255))
+    """Build the bright glass HUD plate (the dial is the hero), and return a
+    transparent glyph layer to draw on. save() composites them."""
+    global _PLATE
+    img = Image.new("RGBA", (S, S), (4, 14, 24, 255))
     grad = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     gd = ImageDraw.Draw(grad)
     for y in range(S):
         t = y / S
         gd.line([(0, y), (S, y)],
-                fill=(int(9 + 7 * t), int(30 + 20 * t), int(52 + 28 * t), 255))
+                fill=(int(44 - 26 * t), int(96 - 50 * t), int(134 - 62 * t), 255))
     m = 26
     mask = Image.new("L", (S, S), 0)
     ImageDraw.Draw(mask).rounded_rectangle([m, m, S - m, S - m], radius=210, fill=255)
     img.paste(grad, (0, 0), mask)
-    # diagonal glass sheen, clipped to the plate
+    # strong glass sheen from the top-left, clipped to the plate
     sheen = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     sd = ImageDraw.Draw(sheen)
-    sd.polygon([(120, 1024), (1024, 120), (1024, 360), (360, 1024)], fill=(150, 225, 255, 30))
+    sd.polygon([(60, 1024), (1024, 60), (1024, 330), (330, 1024)], fill=(170, 235, 255, 52))
+    sd.polygon([(60, 420), (420, 60), (700, 60), (60, 700)], fill=(190, 242, 255, 40))
     sheen.putalpha(ImageChops.multiply(sheen.split()[3], mask))
-    img.alpha_composite(sheen.filter(ImageFilter.GaussianBlur(50)))
-    # soft reactor halo behind the glyph
-    halo = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(halo).ellipse([232, 232, 792, 792], fill=(70, 190, 255, 70))
-    img.alpha_composite(halo.filter(ImageFilter.GaussianBlur(110)))
+    img.alpha_composite(sheen.filter(ImageFilter.GaussianBlur(40)))
     d = ImageDraw.Draw(img)
-    # rim light: blurred glow pass + crisp edge
-    glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).rounded_rectangle([m, m, S - m, S - m], radius=210,
-                                           outline=(94, 214, 255, 170), width=10)
-    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(16)))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([m, m, S - m, S - m], radius=210, outline=(155, 232, 255, 255), width=5)
-    # corner brackets
-    B, L, BW = 74, 96, 9
-    for (x, y, sx, sy) in ((B, B, 1, 1), (S - B, B, -1, 1), (B, S - B, 1, -1), (S - B, S - B, -1, -1)):
-        d.line([(x, y), (x + sx * L, y)], fill=(126, 226, 255, 220), width=BW)
-        d.line([(x, y), (x, y + sy * L)], fill=(126, 226, 255, 220), width=BW)
-    # HUD rings: dashed outer ring with ticks, thin inner ring, two nodes
+    # ---- the HUD dial: layered rings, drawn on their own layer for glow ----
+    dial = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    dd = ImageDraw.Draw(dial)
     cx = cy = 512
-    for a0 in range(0, 360, 36):
-        d.arc([cx - 336, cy - 336, cx + 336, cy + 336], start=a0, end=a0 + 22,
-              fill=(94, 214, 255, 215), width=6)
-    for a in range(0, 360, 15):
-        r1, r2 = 318, 344
+    CY = (120, 224, 255)
+    # fine tick ring, every 6 degrees
+    for a in range(0, 360, 6):
+        r1, r2 = 392, 410
         x1, y1 = cx + r1 * math.cos(math.radians(a)), cy + r1 * math.sin(math.radians(a))
         x2, y2 = cx + r2 * math.cos(math.radians(a)), cy + r2 * math.sin(math.radians(a))
-        d.line([(x1, y1), (x2, y2)], fill=(94, 214, 255, 150), width=4)
-    d.ellipse([cx - 284, cy - 284, cx + 284, cy + 284], outline=(126, 226, 255, 150), width=3)
-    for a in (38, 218):
-        x, y = cx + 336 * math.cos(math.radians(a)), cy + 336 * math.sin(math.radians(a))
-        d.ellipse([x - 15, y - 15, x + 15, y + 15], fill=(160, 235, 255, 255))
-        d.ellipse([x - 6, y - 6, x + 6, y + 6], fill=(255, 255, 255, 255))
-    return img, d
+        dd.line([(x1, y1), (x2, y2)], fill=CY + (170,), width=3)
+    dd.ellipse([cx - 410, cy - 410, cx + 410, cy + 410], outline=CY + (200,), width=4)
+    # dashed arc ring
+    for a0 in range(0, 360, 30):
+        dd.arc([cx - 368, cy - 368, cx + 368, cy + 368], start=a0, end=a0 + 19,
+               fill=CY + (235,), width=8)
+    # thin inner rings
+    dd.ellipse([cx - 330, cy - 330, cx + 330, cy + 330], outline=CY + (190,), width=4)
+    dd.ellipse([cx - 300, cy - 300, cx + 300, cy + 300], outline=CY + (110,), width=3)
+    # crosshair marks at the four compass points
+    for a in (0, 90, 180, 270):
+        x1, y1 = cx + 424 * math.cos(math.radians(a)), cy + 424 * math.sin(math.radians(a))
+        x2, y2 = cx + 458 * math.cos(math.radians(a)), cy + 458 * math.sin(math.radians(a))
+        dd.line([(x1, y1), (x2, y2)], fill=CY + (220,), width=6)
+    # node dots on the dashed ring
+    for a in (24, 146, 262):
+        x, y = cx + 368 * math.cos(math.radians(a)), cy + 368 * math.sin(math.radians(a))
+        dd.ellipse([x - 14, y - 14, x + 14, y + 14], fill=(180, 242, 255, 255))
+        dd.ellipse([x - 5, y - 5, x + 5, y + 5], fill=(255, 255, 255, 255))
+    img.alpha_composite(dial.filter(ImageFilter.GaussianBlur(5)))
+    img.alpha_composite(dial)
+    # rim light: strong bloom + crisp edge + top highlight
+    glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).rounded_rectangle([m, m, S - m, S - m], radius=210,
+                                           outline=(110, 220, 255, 210), width=12)
+    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(22)))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([m, m, S - m, S - m], radius=210, outline=(175, 240, 255, 255), width=6)
+    d.arc([m + 8, m + 8, S - m - 8, S - m - 8], start=180, end=270, fill=(220, 250, 255, 200), width=5)
+    # faint corner brackets
+    B, L, BW = 70, 84, 7
+    for (x, y, sx, sy) in ((B, B, 1, 1), (S - B, B, -1, 1), (B, S - B, 1, -1), (S - B, S - B, -1, -1)):
+        d.line([(x, y), (x + sx * L, y)], fill=(140, 230, 255, 150), width=BW)
+        d.line([(x, y), (x, y + sy * L)], fill=(140, 230, 255, 150), width=BW)
+    _PLATE = img
+    layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    return layer, ImageDraw.Draw(layer)
 
 def save(img, name):
-    img.convert("RGB").resize((OUT, OUT), Image.LANCZOS).save(os.path.join(OUTDIR, "ic_" + name + ".png"))
+    """Composite the glyph layer (scaled to 78% so the dial stays the hero,
+    with a soft glow pass under the crisp lines) onto the plate."""
+    final = _PLATE.copy()
+    small = img.resize((int(S * 0.78), int(S * 0.78)), Image.LANCZOS)
+    off = (S - small.size[0]) // 2
+    glow = small.filter(ImageFilter.GaussianBlur(10))
+    final.alpha_composite(glow, (off, off))
+    final.alpha_composite(small, (off, off))
+    final.convert("RGB").resize((OUT, OUT), Image.LANCZOS).save(os.path.join(OUTDIR, "ic_" + name + ".png"))
 
 def pts(cx, cy, r, a0, a1, n=48):
     return [(cx + r * math.cos(math.radians(a)), cy + r * math.sin(math.radians(a)))
@@ -86,7 +114,7 @@ def line(d, p, fill=GOLD, w=W):
 
 # ---------- base set ----------
 img, d = base()  # phone — crescent handset over the top
-line(d, pts(512, 512, 215, 150, 390), w=62)
+line(d, pts(512, 512, 215, 150, 390), w=40)
 for a in (150, 30):
     x, y = 512 + 215 * math.cos(math.radians(a)), 512 + 215 * math.sin(math.radians(a))
     d.ellipse([x - 60, y - 60, x + 60, y + 60], fill=GOLD)
@@ -372,7 +400,7 @@ save(img, "housedeetails")
 
 # ---------- launcher support art ----------
 img, d = base()  # iconback: empty plate stamped behind unthemed apps
-img.convert("RGB").resize((OUT, OUT), Image.LANCZOS).save(os.path.join(OUTDIR, "iconback.png"))
+_PLATE.convert("RGB").resize((OUT, OUT), Image.LANCZOS).save(os.path.join(OUTDIR, "iconback.png"))
 
 mask = Image.new("RGB", (S, S), (0, 0, 0))  # iconmask: white = keep, black = cut
 md = ImageDraw.Draw(mask)
