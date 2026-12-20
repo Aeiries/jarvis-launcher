@@ -55,18 +55,6 @@
                 android:background="#665ED6FF" />
         </LinearLayout>
 
-        <!-- Widget stack (up to 3) -->
-        <LinearLayout
-            android:id="@+id/widgetStack"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:visibility="gone"
-            android:paddingLeft="10dp"
-            android:paddingRight="10dp"
-            android:paddingTop="6dp" />
-
-
         <!-- Drag action bar (shown while dragging an icon) -->
         <LinearLayout
             android:id="@+id/dragBar"
@@ -114,13 +102,13 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/homeGrid"
+        <!-- Home pages: one absolutely-positioned cell layout per page,
+             One UI style. Apps and widgets share the same slot grid. -->
+        <FrameLayout
+            android:id="@+id/homePager"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1"
-            android:padding="8dp"
-            android:clipToPadding="false" />
+            android:layout_weight="1" />
 
         <TextView
             android:id="@+id/pageDots"

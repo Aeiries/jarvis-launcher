@@ -69,12 +69,14 @@ class MainActivity : Activity() {
     data class Cell(val label: String, val icon: Bitmap, val token: String)
 
     private lateinit var rootLayout: View
-    private lateinit var homeGrid: RecyclerView
+    private lateinit var homePager: FrameLayout
+    private var pageView: FrameLayout? = null
+    private var cellWPx: Int = 0
+    private var cellHPx: Int = 0
     private lateinit var drawerGrid: RecyclerView
     private lateinit var drawerLayout: View
     private lateinit var homeLayout: View
     private lateinit var dockRow: LinearLayout
-    private lateinit var widgetStack: LinearLayout
     private lateinit var searchInput: EditText
     private lateinit var dragBar: View
     private lateinit var selectBar: View
@@ -117,11 +119,6 @@ class MainActivity : Activity() {
     private var pendingBindId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingBindInfo: AppWidgetProviderInfo? = null
 
-    private val blankIcon: Bitmap by lazy {
-        Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
-    }
-
-    private lateinit var homeAdapter: CellAdapter
     private lateinit var drawerAdapter: CellAdapter
 
     private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
@@ -138,12 +135,11 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
 
         rootLayout = findViewById(R.id.rootLayout)
-        homeGrid = findViewById(R.id.homeGrid)
+        homePager = findViewById(R.id.homePager)
         drawerGrid = findViewById(R.id.drawerGrid)
         drawerLayout = findViewById(R.id.drawerLayout)
         homeLayout = findViewById(R.id.homeLayout)
         dockRow = findViewById(R.id.dockRow)
-        widgetStack = findViewById(R.id.widgetStack)
         searchInput = findViewById(R.id.searchInput)
         pageDots = findViewById(R.id.pageDots)
         dragBar = findViewById(R.id.dragBar)
@@ -170,18 +166,6 @@ class MainActivity : Activity() {
         widgetHost = AppWidgetHost(this, HOST_ID)
 
         val columns = prefs.getInt(KEY_COLUMNS, 4)
-        homeAdapter = CellAdapter(mutableListOf()) { cell, view, longPress ->
-            if (cell.token.startsWith("slot:")) {
-                if (longPress) showHomeMenu()
-            } else if (selectMode) {
-                if (!longPress) toggleSelect(cell.token)
-            } else if (longPress) {
-                startCellDrag(view, cell.token, Place.HOME)
-            } else {
-                onHomeCellClick(cell)
-            }
-        }
-        homeAdapter.place = Place.HOME
         drawerAdapter = CellAdapter(mutableListOf()) { cell, view, longPress ->
             val entry = entryByKey[cell.token] ?: return@CellAdapter
             if (selectMode) {
@@ -193,12 +177,9 @@ class MainActivity : Activity() {
             }
         }
         drawerAdapter.place = Place.DRAWER
-        homeGrid.layoutManager = GridLayoutManager(this, columns)
-        homeGrid.adapter = homeAdapter
         drawerGrid.layoutManager = GridLayoutManager(this, columns)
         drawerGrid.adapter = drawerAdapter
 
-        homeGrid.setOnDragListener(gridDragListener)
         findViewById<View>(R.id.dockBar).setOnDragListener(dockDragListener)
         rootLayout.setOnDragListener(rootDragListener)
         setupDragBar()
@@ -210,7 +191,6 @@ class MainActivity : Activity() {
         val drawerBtn = findViewById<ImageButton>(R.id.drawerButton)
         drawerBtn.setOnClickListener { showDrawer() }
         drawerBtn.setOnLongClickListener { showHomeMenu(); true }
-        homeGrid.setOnLongClickListener { showHomeMenu(); true }
 
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
@@ -225,49 +205,6 @@ class MainActivity : Activity() {
 
         folders = loadFolders()
         pages = loadPages()
-        val flingDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-                if (kotlin.math.abs(vx) > kotlin.math.abs(vy) && kotlin.math.abs(vx) > 350) {
-                    if (vx < 0) switchPage(currentPage + 1) else switchPage(currentPage - 1)
-                    return true
-                }
-                if (vy < -350 && kotlin.math.abs(vy) > kotlin.math.abs(vx)) {
-                    showDrawer()
-                    return true
-                }
-                return false
-            }
-        })
-        homeGrid.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
-            private var downX = 0f
-            private var downY = 0f
-            private var pending: Runnable? = null
-
-            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
-                flingDetector.onTouchEvent(e)
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        downX = e.x; downY = e.y
-                        val r = Runnable {
-                            // Long-press on EMPTY grid space opens the home menu.
-                            // (On an app, the app's own long-press menu wins.)
-                            if (rv.findChildViewUnder(downX, downY) == null) showHomeMenu()
-                        }
-                        pending = r
-                        rv.postDelayed(r, 480)
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (kotlin.math.abs(e.x - downX) > 24 || kotlin.math.abs(e.y - downY) > 24) {
-                            pending?.let { rv.removeCallbacks(it) }
-                        }
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        pending?.let { rv.removeCallbacks(it) }
-                    }
-                }
-                return false
-            }
-        })
         // Long-press on the clock header, page dots, or dock gaps opens the menu too.
         val pressDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onLongPress(e: MotionEvent) {
@@ -300,8 +237,8 @@ class MainActivity : Activity() {
             }
         })
         migrateOldWidgetPref()
+        migrateWidgetsToPages()
         loadApps()
-        restoreWidgets()
     }
 
     override fun onStart() {
@@ -319,14 +256,11 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         val columns = prefs.getInt(KEY_COLUMNS, 4)
-        (homeGrid.layoutManager as? GridLayoutManager)?.spanCount = columns
         (drawerGrid.layoutManager as? GridLayoutManager)?.spanCount = columns
-        homeAdapter.labelsOn = prefs.getBoolean(KEY_LABELS, true)
         drawerAdapter.labelsOn = prefs.getBoolean(KEY_LABELS, true)
         clockLayout.visibility =
             if (prefs.getBoolean(KEY_CLOCK, true)) View.VISIBLE else View.GONE
         updateClock()
-        homeAdapter.notifyDataSetChanged()
         drawerAdapter.notifyDataSetChanged()
     }
 
@@ -385,7 +319,13 @@ class MainActivity : Activity() {
         prefs.edit().putString(key, list.joinToString(",")).apply()
     }
 
+    /**
+     * One UI model: the current page is an absolutely-positioned cell layout.
+     * Apps, folders and widgets all live in the same slot grid; a widget's
+     * anchor slot holds "widget:<id>" and its other slots hold "span:<anchor>".
+     */
     private fun bindHome() {
+        exitResize()
         normalizePages()
         val slots = curSlots()
         if (currentPage == 0 && slots.all { it == null }) {
@@ -402,39 +342,193 @@ class MainActivity : Activity() {
             }
             if (chosen.isNotEmpty()) savePages()
         }
-        val cells = ArrayList<Cell>()
+        val pagerW = if (homePager.width > 0) homePager.width
+            else resources.displayMetrics.widthPixels
+        val pagerH = if (homePager.height > 0) homePager.height
+            else pagerW / columnsNow() * ROWS
+        cellWPx = pagerW / columnsNow()
+        cellHPx = pagerH / ROWS
+        val page = FrameLayout(this)
+        page.layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        page.setOnDragListener(pageDragListener)
+        attachPageGestures(page)
         var clearedStale = false
         for ((idx, token) in slots.withIndex()) {
+            if (token == null || token.startsWith("span:")) continue
             when {
-                token == null -> cells.add(Cell("", blankIcon, "slot:$idx"))
+                token.startsWith("widget:") -> {
+                    val id = token.removePrefix("widget:").toIntOrNull()
+                    val info = id?.let { widgetManager.getAppWidgetInfo(it) }
+                    if (id == null || info == null) {
+                        clearWidgetSlots(currentPage, idx)
+                        clearedStale = true
+                    } else {
+                        page.addView(buildWidgetCell(id, info, idx))
+                    }
+                }
                 token.startsWith("folder:") -> {
                     val folder = folders.firstOrNull { it.id == token.removePrefix("folder:") }
                     val face = if (folder != null && folder.keys.isNotEmpty()) {
                         Apps.folderIcon(this, folder.keys.mapNotNull { entryByKey[it]?.icon })
                     } else null
                     if (folder != null && face != null) {
-                        cells.add(Cell(folder.name, maybeBadged(token, face), token))
-                    } else {
+                        page.addView(buildAppCell(token, folder.name, maybeBadged(token, face), idx))
+                    } else if (entryByKey.isNotEmpty()) {
                         slots[idx] = null
                         clearedStale = true
-                        cells.add(Cell("", blankIcon, "slot:$idx"))
                     }
                 }
                 else -> {
                     val entry = entryByKey[token]
                     if (entry != null) {
-                        cells.add(Cell(entry.label, maybeBadged(token, entry.icon), token))
-                    } else {
+                        page.addView(buildAppCell(token, entry.label, maybeBadged(token, entry.icon), idx))
+                    } else if (entryByKey.isNotEmpty()) {
                         slots[idx] = null
                         clearedStale = true
-                        cells.add(Cell("", blankIcon, "slot:$idx"))
                     }
                 }
             }
         }
         if (clearedStale) savePages()
-        homeAdapter.replace(cells)
+        homePager.removeAllViews()
+        homePager.addView(page)
+        pageView = page
         updatePageDots()
+    }
+
+    private fun buildAppCell(token: String, label: String, icon: Bitmap, idx: Int): View {
+        val cols = columnsNow()
+        val cell = LayoutInflater.from(this).inflate(R.layout.item_app, null)
+        val lp = FrameLayout.LayoutParams(cellWPx, cellHPx)
+        lp.leftMargin = (idx % cols) * cellWPx
+        lp.topMargin = (idx / cols) * cellHPx
+        cell.layoutParams = lp
+        cell.tag = token
+        cell.findViewById<ImageView>(R.id.appIcon).setImageBitmap(icon)
+        cell.findViewById<TextView>(R.id.appLabel).text =
+            if (prefs.getBoolean(KEY_LABELS, true)) label else ""
+        cell.setOnTouchListener { _, e -> pageGesture.onTouchEvent(e); false }
+        cell.setOnClickListener {
+            if (selectMode) toggleSelect(token)
+            else onHomeCellClick(Cell(label, icon, token))
+        }
+        cell.setOnLongClickListener {
+            if (!selectMode) startCellDrag(cell, token, Place.HOME)
+            true
+        }
+        return cell
+    }
+
+    private fun buildWidgetCell(id: Int, info: AppWidgetProviderInfo, anchorIdx: Int): View {
+        val span = widgetSpans()[id] ?: defaultSpan(info).also { widgetSpans()[id] = it }
+        val cols = columnsNow()
+        val frame = FrameLayout(this)
+        val lp = FrameLayout.LayoutParams(span.first * cellWPx, span.second * cellHPx)
+        lp.leftMargin = (anchorIdx % cols) * cellWPx
+        lp.topMargin = (anchorIdx / cols) * cellHPx
+        frame.layoutParams = lp
+        frame.tag = "widget:$id"
+        // Size first, then create the view (late sizing leaves widgets stuck loading).
+        applyWidgetOptions(id, span.first * cellWPx, span.second * cellHPx)
+        val hostView = widgetHost.createView(this, id, info)
+        hostView.layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+        frame.addView(hostView)
+        val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onLongPress(e: MotionEvent) {
+                enterResize(frame, id)
+            }
+        })
+        frame.setOnTouchListener { _, e -> gd.onTouchEvent(e); false }
+        return frame
+    }
+
+    /** Page-level gestures: long-press on EMPTY space opens the menu; flings switch pages / open the drawer. */
+    private val pageGesture = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onLongPress(e: MotionEvent) {
+            val page = pageView ?: return
+            for (i in 0 until page.childCount) {
+                val child = page.getChildAt(i)
+                if (e.x >= child.left && e.x < child.right &&
+                    e.y >= child.top && e.y < child.bottom
+                ) return // landed on an app or widget; its own long-press wins
+            }
+            showHomeMenu()
+        }
+
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+            if (dragToken != null) return false
+            if (kotlin.math.abs(vx) > kotlin.math.abs(vy) && kotlin.math.abs(vx) > 350) {
+                if (vx < 0) switchPage(currentPage + 1) else switchPage(currentPage - 1)
+                return true
+            }
+            if (vy < -350 && kotlin.math.abs(vy) > kotlin.math.abs(vx)) {
+                showDrawer()
+                return true
+            }
+            return false
+        }
+    })
+
+    private fun attachPageGestures(page: FrameLayout) {
+        page.setOnTouchListener { _, e -> pageGesture.onTouchEvent(e); false }
+    }
+
+    private fun slotAt(x: Float, y: Float): Int {
+        if (cellWPx <= 0 || cellHPx <= 0) return -1
+        val col = (x / cellWPx).toInt()
+        val row = (y / cellHPx).toInt()
+        if (col !in 0 until columnsNow() || row !in 0 until ROWS) return -1
+        return row * columnsNow() + col
+    }
+
+    private fun rectFree(pageIdx: Int, anchor: Int, w: Int, h: Int, selfAnchor: Int): Boolean {
+        val cols = columnsNow()
+        val col = anchor % cols
+        val row = anchor / cols
+        if (col + w > cols || row + h > ROWS) return false
+        val slots = pages[pageIdx]
+        for (r in row until row + h) {
+            for (c in col until col + w) {
+                val i = r * cols + c
+                if (i == selfAnchor) continue
+                val t = slots[i] ?: continue
+                if (t == "span:$selfAnchor") continue
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun placeWidgetSlots(pageIdx: Int, anchor: Int, token: String, w: Int, h: Int) {
+        val cols = columnsNow()
+        val slots = pages[pageIdx]
+        val col = anchor % cols
+        val row = anchor / cols
+        for (r in row until row + h) {
+            for (c in col until col + w) {
+                val i = r * cols + c
+                slots[i] = if (i == anchor) token else "span:$anchor"
+            }
+        }
+    }
+
+    private fun clearWidgetSlots(pageIdx: Int, anchor: Int) {
+        val slots = pages[pageIdx]
+        for (i in slots.indices) {
+            if (i == anchor && slots[i]?.startsWith("widget:") == true) slots[i] = null
+            else if (slots[i] == "span:$anchor") slots[i] = null
+        }
+    }
+
+    private fun findWidgetFit(pageIdx: Int, w: Int, h: Int): Int {
+        for (anchor in pages[pageIdx].indices) {
+            if (rectFree(pageIdx, anchor, w, h, -1)) return anchor
+        }
+        return -1
     }
 
     private fun bindDock() {
@@ -593,15 +687,15 @@ class MainActivity : Activity() {
     private fun switchPage(target: Int) {
         if (target !in pages.indices || target == currentPage) return
         val dir = if (target > currentPage) -1 else 1
-        homeGrid.animate()
-            .translationX(dir * homeGrid.width * 0.25f)
+        homePager.animate()
+            .translationX(dir * homePager.width * 0.25f)
             .alpha(0f)
             .setDuration(110)
             .withEndAction {
                 currentPage = target
                 bindHome()
-                homeGrid.translationX = -dir * homeGrid.width * 0.25f
-                homeGrid.animate().translationX(0f).alpha(1f).setDuration(140).start()
+                homePager.translationX = -dir * homePager.width * 0.25f
+                homePager.animate().translationX(0f).alpha(1f).setDuration(140).start()
             }
             .start()
     }
@@ -868,7 +962,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private val gridDragListener = View.OnDragListener { v, event ->
+    private val pageDragListener = View.OnDragListener { v, event ->
         when (event.action) {
             DragEvent.ACTION_DRAG_STARTED -> dragToken != null
             DragEvent.ACTION_DRAG_LOCATION -> {
@@ -878,6 +972,15 @@ class MainActivity : Activity() {
                     event.x > v.width - edge -> scheduleFlip(1)
                     else -> cancelFlip()
                 }
+                val idx = slotAt(event.x, event.y)
+                val occ = if (idx >= 0) curSlots().getOrNull(idx) else null
+                val hoverKey = if (occ != null && !occ.startsWith("folder:") &&
+                    !occ.startsWith("widget:") && !occ.startsWith("span:")
+                ) occ else null
+                if (hoverKey != dragHoverToken) {
+                    dragHoverToken = hoverKey
+                    dragHoverSince = if (hoverKey != null) System.currentTimeMillis() else 0L
+                }
                 true
             }
             DragEvent.ACTION_DRAG_EXITED -> {
@@ -886,24 +989,43 @@ class MainActivity : Activity() {
             }
             DragEvent.ACTION_DROP -> {
                 cancelFlip()
-                if (System.currentTimeMillis() - dropHandledAt > 60) {
-                    val token = event.localState as? String
-                    val child = homeGrid.findChildViewUnder(event.x, event.y)
-                    if (token != null && child == null) {
-                        detachDragged(token)
-                        if (!pageAdd(currentPage, token)) {
-                            Toast.makeText(
-                                this@MainActivity, "That screen is full", Toast.LENGTH_SHORT
-                            ).show()
+                val token = dragToken
+                if (token != null) {
+                    val idx = slotAt(event.x, event.y)
+                    val occ = if (idx >= 0) curSlots().getOrNull(idx) else null
+                    val hoverMs = if (dragHoverToken != null && dragHoverToken == occ) {
+                        System.currentTimeMillis() - dragHoverSince
+                    } else 0L
+                    when {
+                        token.startsWith("widget:") -> widgetDrop(token, idx)
+                        idx < 0 -> {
+                            detachDragged(token)
+                            if (!pageAdd(currentPage, token)) {
+                                Toast.makeText(
+                                    this@MainActivity, "That screen is full",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            bindHome()
+                            bindDock()
                         }
-                        bindHome()
-                        bindDock()
+                        occ == null -> {
+                            detachDragged(token)
+                            curSlots()[idx] = token
+                            savePages()
+                            bindHome()
+                            bindDock()
+                        }
+                        else -> handleDrop(token, occ, Place.HOME, hoverMs)
                     }
+                    dropHandledAt = System.currentTimeMillis()
                 }
+                dragHoverToken = null
                 true
             }
             DragEvent.ACTION_DRAG_ENDED -> {
                 cancelFlip()
+                dragBar.visibility = View.GONE
                 true
             }
             else -> true
@@ -934,11 +1056,11 @@ class MainActivity : Activity() {
             switchPage(target)
         }
         flipRunnable = r
-        homeGrid.postDelayed(r, 650)
+        homePager.postDelayed(r, 650)
     }
 
     private fun cancelFlip() {
-        flipRunnable?.let { homeGrid.removeCallbacks(it) }
+        flipRunnable?.let { homePager.removeCallbacks(it) }
         flipRunnable = null
     }
 
@@ -992,6 +1114,12 @@ class MainActivity : Activity() {
             return
         }
         val occ = occupant
+        if (occ != null && (occ.startsWith("span:") || occ.startsWith("widget:"))) {
+            Toast.makeText(
+                this, "That spot is a widget — drop on an empty spot", Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         if (occ != null && occ == token) {
             bindHome()
             return
@@ -1024,7 +1152,7 @@ class MainActivity : Activity() {
             saveFolders()
             bindHome()
             bindDock()
-            homeGrid.post { openFolder(folder) }
+            homePager.post { openFolder(folder) }
             return
         }
         // Place / swap. Slot positions never shift.
@@ -1269,6 +1397,73 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun providerAppName(info: AppWidgetProviderInfo): String {
+        return try {
+            packageManager.getApplicationLabel(
+                packageManager.getApplicationInfo(info.provider.packageName, 0)
+            ).toString()
+        } catch (e: Exception) {
+            info.provider.packageName
+        }
+    }
+
+    /** Widgets added before v2.0.0 lived in a stack above the grid; place them into page slots. */
+    private fun migrateWidgetsToPages() {
+        val ids = savedWidgetIds()
+        if (ids.isEmpty()) return
+        val anyPlaced = pages.any { page -> page.any { it?.startsWith("widget:") == true } }
+        if (anyPlaced) return
+        for (id in ids) {
+            val info = widgetManager.getAppWidgetInfo(id) ?: continue
+            val span = widgetSpans()[id] ?: defaultSpan(info).also { widgetSpans()[id] = it }
+            var placed = false
+            for (p in pages.indices) {
+                val a = findWidgetFit(p, span.first, span.second)
+                if (a >= 0) {
+                    placeWidgetSlots(p, a, "widget:$id", span.first, span.second)
+                    placed = true
+                    break
+                }
+            }
+            if (!placed) {
+                pages.add(MutableList(pageSize()) { null })
+                val a = findWidgetFit(pages.size - 1, span.first, span.second)
+                if (a >= 0) {
+                    placeWidgetSlots(pages.size - 1, a, "widget:$id", span.first, span.second)
+                }
+            }
+        }
+        saveWidgetSpans()
+        savePages()
+    }
+
+    private fun widgetDrop(token: String, targetIdx: Int) {
+        val id = token.removePrefix("widget:").toIntOrNull() ?: return
+        val info = widgetManager.getAppWidgetInfo(id) ?: return
+        val span = widgetSpans()[id] ?: defaultSpan(info)
+        var srcPage = -1
+        var srcAnchor = -1
+        for ((p, page) in pages.withIndex()) {
+            val i = page.indexOf(token)
+            if (i >= 0) {
+                srcPage = p
+                srcAnchor = i
+                break
+            }
+        }
+        if (targetIdx < 0 || srcPage != currentPage ||
+            !rectFree(currentPage, targetIdx, span.first, span.second, srcAnchor)
+        ) {
+            Toast.makeText(this, "No room there for that widget", Toast.LENGTH_SHORT).show()
+            bindHome()
+            return
+        }
+        clearWidgetSlots(srcPage, srcAnchor)
+        placeWidgetSlots(currentPage, targetIdx, token, span.first, span.second)
+        savePages()
+        bindHome()
+    }
+
     private fun savedWidgetIds(): MutableList<Int> {
         val raw = prefs.getString(KEY_WIDGETS, "") ?: ""
         if (raw.isEmpty()) return mutableListOf()
@@ -1311,8 +1506,6 @@ class MainActivity : Activity() {
         return (widthDp / columnsNow()).toInt().coerceAtLeast(40)
     }
 
-    private fun cellPx(): Int = (cellDp() * resources.displayMetrics.density).toInt()
-
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun defaultSpan(info: AppWidgetProviderInfo): Pair<Int, Int> {
@@ -1336,8 +1529,16 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Widget area is full ($MAX_WIDGETS max)", Toast.LENGTH_SHORT).show()
             return
         }
+        // Some apps (Samsung Weather is the worst) register the same widget
+        // many times over. One UI groups them; so do we: one row per app+label.
         val providers = widgetManager.installedProviders
-            .sortedWith(compareBy { it.loadLabel(packageManager).lowercase() })
+            .distinctBy { it.provider.packageName + "|" + it.loadLabel(packageManager) }
+            .sortedWith(
+                compareBy(
+                    { providerAppName(it).lowercase() },
+                    { it.loadLabel(packageManager).lowercase() }
+                )
+            )
         if (providers.isEmpty()) {
             Toast.makeText(this, "No widgets installed", Toast.LENGTH_SHORT).show()
             return
@@ -1381,11 +1582,7 @@ class MainActivity : Activity() {
             val info = items[position]
             val pm = packageManager
             holder.label.text = info.loadLabel(pm)
-            val appName = try {
-                pm.getApplicationLabel(pm.getApplicationInfo(info.provider.packageName, 0)).toString()
-            } catch (e: Exception) {
-                info.provider.packageName
-            }
+            val appName = providerAppName(info)
             val (w, h) = defaultSpan(info)
             holder.sub.text = "$appName  •  $w × $h"
             val preview = try {
@@ -1444,16 +1641,43 @@ class MainActivity : Activity() {
     }
 
     private fun attachNewWidget(id: Int, info: AppWidgetProviderInfo) {
-        if (!widgetSpans().containsKey(id)) {
-            widgetSpans()[id] = defaultSpan(info)
-            saveWidgetSpans()
+        val span = defaultSpan(info)
+        widgetSpans()[id] = span
+        saveWidgetSpans()
+        var targetPage = currentPage
+        var anchor = findWidgetFit(targetPage, span.first, span.second)
+        if (anchor < 0) {
+            for (p in pages.indices) {
+                val a = findWidgetFit(p, span.first, span.second)
+                if (a >= 0) {
+                    anchor = a
+                    targetPage = p
+                    break
+                }
+            }
         }
+        if (anchor < 0) {
+            pages.add(MutableList(pageSize()) { null })
+            targetPage = pages.size - 1
+            anchor = findWidgetFit(targetPage, span.first, span.second)
+        }
+        if (anchor < 0) {
+            widgetHost.deleteAppWidgetId(id)
+            Toast.makeText(this, "That widget is too big for the grid", Toast.LENGTH_SHORT).show()
+            return
+        }
+        placeWidgetSlots(targetPage, anchor, "widget:$id", span.first, span.second)
+        savePages()
         val ids = savedWidgetIds()
         if (!ids.contains(id)) {
             ids.add(id)
             saveWidgetIds(ids)
         }
-        attachWidget(id, info)
+        if (targetPage != currentPage) switchPage(targetPage) else bindHome()
+        Toast.makeText(
+            this, "Widget added — long-press it to move or resize it",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private fun removeWidgetFlow() {
@@ -1476,88 +1700,56 @@ class MainActivity : Activity() {
     private fun removeWidgetById(id: Int) {
         exitResize()
         widgetHost.deleteAppWidgetId(id)
+        val token = "widget:$id"
+        for (p in pages.indices) {
+            val anchor = pages[p].indexOf(token)
+            if (anchor >= 0) clearWidgetSlots(p, anchor)
+        }
+        savePages()
         val ids = savedWidgetIds()
         ids.remove(id)
         saveWidgetIds(ids)
         widgetSpans().remove(id)
         saveWidgetSpans()
-        restoreWidgets()
+        bindHome()
     }
 
-    private fun restoreWidgets() {
-        exitResize()
-        widgetStack.removeAllViews()
-        val kept = mutableListOf<Int>()
-        for (id in savedWidgetIds()) {
-            val info = widgetManager.getAppWidgetInfo(id)
-            if (info != null) {
-                attachWidget(id, info)
-                kept.add(id)
-            }
-        }
-        if (kept.size != savedWidgetIds().size) saveWidgetIds(kept)
-        widgetStack.visibility = if (kept.isEmpty()) View.GONE else View.VISIBLE
-    }
-
-    private fun attachWidget(id: Int, info: AppWidgetProviderInfo) {
-        val span = widgetSpans()[id] ?: defaultSpan(info).also { widgetSpans()[id] = it }
-        val frame = FrameLayout(this)
-        frame.background = GradientDrawable().apply {
-            setColor(0xCC0D2138.toInt())
-            cornerRadius = dp(16).toFloat()
-            setStroke(dp(2), 0x885ED6FF.toInt())
-        }
-        // Size first: providers that are told their real size up front render
-        // correctly; ones told afterwards can sit on a loading screen.
-        applyWidgetOptions(id, span.first, span.second)
-        val hostView = widgetHost.createView(this, id, info)
-        hostView.layoutParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ).apply { setMargins(dp(6), dp(6), dp(6), dp(6)) }
-        frame.addView(hostView)
-        val lp = LinearLayout.LayoutParams(span.first * cellPx(), span.second * cellPx())
-        lp.gravity = Gravity.CENTER_HORIZONTAL
-        lp.topMargin = dp(6)
-        frame.layoutParams = lp
-        frame.tag = id
-        val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onLongPress(e: MotionEvent) {
-                enterResize(frame, id)
-            }
-        })
-        frame.setOnTouchListener { _, e -> gd.onTouchEvent(e); false }
-        widgetStack.addView(frame)
-        widgetStack.visibility = View.VISIBLE
-    }
-
-    private fun applyWidgetOptions(id: Int, spanW: Int, spanH: Int) {
-        val cell = cellDp()
+    private fun applyWidgetOptions(id: Int, wPx: Int, hPx: Int) {
+        val density = resources.displayMetrics.density
+        val wDp = (wPx / density).toInt().coerceAtLeast(40)
+        val hDp = (hPx / density).toInt().coerceAtLeast(40)
         val opts = Bundle()
-        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, (spanW * cell - 12).coerceAtLeast(40))
-        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, (spanW * cell - 12).coerceAtLeast(40))
-        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, (spanH * cell - 12).coerceAtLeast(40))
-        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, (spanH * cell - 12).coerceAtLeast(40))
+        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, wDp)
+        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, wDp)
+        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, hDp)
+        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, hDp)
         try {
             widgetManager.updateAppWidgetOptions(id, opts)
         } catch (e: Exception) {
-            // provider gone or not bound yet; size applies on next restore
+            // provider gone or not bound yet; size applies on next render
         }
     }
 
     private fun resizeWidgetFlow() {
-        val ids = savedWidgetIds()
-        if (ids.isEmpty()) return
-        val labels = ids.map { id ->
-            widgetManager.getAppWidgetInfo(id)?.loadLabel(packageManager) ?: "Widget"
+        val here = curSlots().filterNotNull().filter { it.startsWith("widget:") }
+        if (here.isEmpty()) {
+            Toast.makeText(this, "No widgets on this screen", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = here.map { t ->
+            val wid = t.removePrefix("widget:").toIntOrNull() ?: -1
+            widgetManager.getAppWidgetInfo(wid)?.loadLabel(packageManager) ?: "Widget"
         }
         AlertDialog.Builder(this)
             .setTitle("Resize which widget?")
             .setItems(labels.toTypedArray()) { _, which ->
-                val id = ids[which]
-                for (i in 0 until widgetStack.childCount) {
-                    val child = widgetStack.getChildAt(i)
-                    if (child.tag == id && child is FrameLayout) {
-                        enterResize(child, id)
+                val token = here[which]
+                val wid = token.removePrefix("widget:").toIntOrNull() ?: return@setItems
+                val page = pageView ?: return@setItems
+                for (i in 0 until page.childCount) {
+                    val child = page.getChildAt(i)
+                    if (child.tag == token && child is FrameLayout) {
+                        enterResize(child, wid)
                         break
                     }
                 }
@@ -1591,6 +1783,17 @@ class MainActivity : Activity() {
             )
             tag = "resize-handle"
         }
+        val moveChip = TextView(this).apply {
+            text = "Move"
+            setTextColor(0xFFFFD97A.toInt())
+            textSize = 14f
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                val f = resizeFrame
+                exitResize()
+                if (f != null) startCellDrag(f, "widget:$id", Place.HOME)
+            }
+        }
         val removeChip = TextView(this).apply {
             text = "Remove"
             setTextColor(0xFFFF9A9A.toInt())
@@ -1603,8 +1806,9 @@ class MainActivity : Activity() {
             setTextColor(0xFF5ED6FF.toInt())
             textSize = 14f
             setPadding(dp(12), dp(8), dp(16), dp(8))
-            setOnClickListener { exitResize() }
+            setOnClickListener { commitResize() }
         }
+        chips.addView(moveChip)
         chips.addView(removeChip)
         chips.addView(doneChip)
         frame.addView(right)
@@ -1618,15 +1822,13 @@ class MainActivity : Activity() {
                     startX = e.rawX; startW = resizeW; true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val ns = (startW + ((e.rawX - startX) / cellPx()).roundToInt())
+                    val step = if (cellWPx > 0) cellWPx else 200
+                    val ns = (startW + ((e.rawX - startX) / step).roundToInt())
                         .coerceIn(1, columnsNow())
                     if (ns != resizeW) {
                         resizeW = ns; resizeLive()
                     }
                     true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    saveResizeSpan(); true
                 }
                 else -> true
             }
@@ -1639,15 +1841,13 @@ class MainActivity : Activity() {
                     startY = e.rawY; startH = resizeH; true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val ns = (startH + ((e.rawY - startY) / cellPx()).roundToInt())
-                        .coerceIn(1, 4)
+                    val step = if (cellHPx > 0) cellHPx else 200
+                    val ns = (startH + ((e.rawY - startY) / step).roundToInt())
+                        .coerceIn(1, ROWS)
                     if (ns != resizeH) {
                         resizeH = ns; resizeLive()
                     }
                     true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    saveResizeSpan(); true
                 }
                 else -> true
             }
@@ -1657,25 +1857,40 @@ class MainActivity : Activity() {
         ).show()
     }
 
-    private fun resizeLive() {
-        val frame = resizeFrame ?: return
-        val lp = frame.layoutParams as LinearLayout.LayoutParams
-        lp.width = resizeW * cellPx()
-        lp.height = resizeH * cellPx()
-        frame.layoutParams = lp
-        applyWidgetOptions(resizeId, resizeW, resizeH)
+    private fun commitResize() {
+        val id = resizeId
+        if (id == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            exitResize()
+            return
+        }
+        val token = "widget:$id"
+        val anchor = curSlots().indexOf(token)
+        if (anchor >= 0) {
+            if (rectFree(currentPage, anchor, resizeW, resizeH, anchor)) {
+                clearWidgetSlots(currentPage, anchor)
+                placeWidgetSlots(currentPage, anchor, token, resizeW, resizeH)
+                widgetSpans()[id] = Pair(resizeW, resizeH)
+                saveWidgetSpans()
+                savePages()
+            } else {
+                Toast.makeText(this, "No room to grow that way", Toast.LENGTH_SHORT).show()
+            }
+        }
+        exitResize()
+        bindHome()
     }
 
-    private fun saveResizeSpan() {
-        if (resizeId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            widgetSpans()[resizeId] = Pair(resizeW, resizeH)
-            saveWidgetSpans()
-        }
+    private fun resizeLive() {
+        val frame = resizeFrame ?: return
+        val lp = frame.layoutParams as FrameLayout.LayoutParams
+        lp.width = resizeW * cellWPx
+        lp.height = resizeH * cellHPx
+        frame.layoutParams = lp
+        applyWidgetOptions(resizeId, lp.width, lp.height)
     }
 
     private fun exitResize() {
         val frame = resizeFrame ?: return
-        saveResizeSpan()
         val toRemove = mutableListOf<View>()
         for (i in 0 until frame.childCount) {
             val c = frame.getChildAt(i)
