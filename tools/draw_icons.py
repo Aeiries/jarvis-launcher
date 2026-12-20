@@ -408,3 +408,21 @@ md.rounded_rectangle([60, 60, S - 60, S - 60], radius=200, fill=(255, 255, 255))
 mask.resize((OUT, OUT), Image.LANCZOS).save(os.path.join(OUTDIR, "iconmask.png"))
 
 print("drew", len([f for f in os.listdir(OUTDIR) if f.endswith('.png')]), "pngs ->", OUTDIR)
+
+
+# ---------- generated art (Holo HUD, sliced from concept sheets) ----------
+# If tools/icon-art/*.b64 exist, they hold the real generated artwork as
+# base64 text (the repo pipeline is text-only). Decode them over the drawn
+# PNGs so the shipped icons are the artwork itself. Icons without art
+# (discord, iconmask) keep their drawn versions.
+import base64 as _b64
+_ARTDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon-art")
+if os.path.isdir(_ARTDIR):
+    _n = 0
+    for _f in sorted(os.listdir(_ARTDIR)):
+        if _f.endswith(".b64"):
+            _png = _b64.b64decode(open(os.path.join(_ARTDIR, _f)).read())
+            with open(os.path.join(OUTDIR, _f[:-4] + ".png"), "wb") as _out:
+                _out.write(_png)
+            _n += 1
+    print("applied", _n, "art icons")
