@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 
@@ -145,6 +147,31 @@ object Apps {
             val scaled = Bitmap.createScaledBitmap(bmp, cell, cell, true)
             canvas.drawBitmap(scaled, x, y, null)
         }
+        return out
+    }
+
+
+    /** Public wrapper so the widget picker can rasterize preview drawables. */
+    fun drawableBitmap(d: Drawable, w: Int, h: Int): Bitmap = drawableToBitmap(d, w, h)
+
+    /** The icon with a cyan check badge (multi-select mode). */
+    fun badged(src: Bitmap): Bitmap {
+        val out = src.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(out)
+        val cx = ICON_PX - 38f
+        val cy = 38f
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(46, 182, 240) }
+        canvas.drawCircle(cx, cy, 34f, fill)
+        val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 5f
+        }
+        canvas.drawCircle(cx, cy, 34f, ring)
+        val tick = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 11f
+            strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        }
+        canvas.drawLine(cx - 16f, cy + 1f, cx - 5f, cy + 12f, tick)
+        canvas.drawLine(cx - 5f, cy + 12f, cx + 17f, cy - 13f, tick)
         return out
     }
 

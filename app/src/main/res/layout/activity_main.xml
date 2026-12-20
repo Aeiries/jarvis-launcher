@@ -66,6 +66,54 @@
             android:paddingRight="10dp"
             android:paddingTop="6dp" />
 
+
+        <!-- Drag action bar (shown while dragging an icon) -->
+        <LinearLayout
+            android:id="@+id/dragBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:background="#E606121F"
+            android:visibility="gone"
+            android:padding="6dp">
+
+            <TextView
+                android:id="@+id/dragRemove"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:padding="12dp"
+                android:text="✕  Remove"
+                android:textColor="#FF9A9A"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/dragSelect"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:padding="12dp"
+                android:text="＋  Select more"
+                android:textColor="#5ED6FF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/dragInfo"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:padding="12dp"
+                android:text="ⓘ  App info"
+                android:textColor="#FFD97A"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/homeGrid"
             android:layout_width="match_parent"
@@ -155,5 +203,68 @@
             android:layout_height="match_parent"
             android:padding="8dp"
             android:clipToPadding="false" />
+    </LinearLayout>
+
+    <!-- Multi-select bar (overlays home and drawer) -->
+    <LinearLayout
+        android:id="@+id/selectBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="#F2030E1C"
+        android:visibility="gone"
+        android:padding="10dp">
+
+        <TextView
+            android:id="@+id/selectCount"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="0 selected"
+            android:textColor="#F2F9FF"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/selectFolderBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Folder"
+            android:textColor="#5ED6FF"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:padding="10dp" />
+
+        <TextView
+            android:id="@+id/selectDockBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Dock"
+            android:textColor="#5ED6FF"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:padding="10dp" />
+
+        <TextView
+            android:id="@+id/selectScreensBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Move…"
+            android:textColor="#5ED6FF"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:padding="10dp" />
+
+        <TextView
+            android:id="@+id/selectDoneBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Done"
+            android:textColor="#FFD97A"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:padding="10dp" />
     </LinearLayout>
 </FrameLayout>
