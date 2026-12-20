@@ -60,6 +60,7 @@ class MainActivity : Activity() {
         private const val KEY_COLUMNS = "columns"
         private const val KEY_LABELS = "labels_on"
         private const val KEY_CLOCK = "clock_on"
+        private const val ROWS = 5
     }
 
     data class Folder(val id: String, var name: String, val keys: MutableList<String>)
@@ -89,7 +90,7 @@ class MainActivity : Activity() {
     private var allApps: List<AppEntry> = emptyList()
     private val entryByKey = HashMap<String, AppEntry>()
     private var folders: MutableList<Folder> = mutableListOf()
-    private var pages: MutableList<MutableList<String>> = mutableListOf()
+    private var pages: MutableList<MutableList<String?>> = mutableListOf()
     private var currentPage: Int = 0
     private lateinit var pageDots: TextView
 
@@ -115,6 +116,10 @@ class MainActivity : Activity() {
     private var resizeH: Int = 1
     private var pendingBindId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingBindInfo: AppWidgetProviderInfo? = null
+
+    private val blankIcon: Bitmap by lazy {
+        Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+    }
 
     private lateinit var homeAdapter: CellAdapter
     private lateinit var drawerAdapter: CellAdapter
@@ -166,7 +171,9 @@ class MainActivity : Activity() {
 
         val columns = prefs.getInt(KEY_COLUMNS, 4)
         homeAdapter = CellAdapter(mutableListOf()) { cell, view, longPress ->
-            if (selectMode) {
+            if (cell.token.startsWith("slot:")) {
+                if (longPress) showHomeMenu()
+            } else if (selectMode) {
                 if (!longPress) toggleSelect(cell.token)
             } else if (longPress) {
                 startCellDrag(view, cell.token, Place.HOME)
@@ -379,8 +386,9 @@ class MainActivity : Activity() {
     }
 
     private fun bindHome() {
-        var tokens = homeTokens()
-        if (tokens.isEmpty() && currentPage == 0) {
+        normalizePages()
+        val slots = curSlots()
+        if (currentPage == 0 && slots.all { it == null }) {
             val seed = listOf(
                 "com.google.android.dialer", "com.google.android.apps.messaging",
                 "com.android.chrome", "com.sec.android.app.camera",
@@ -388,23 +396,43 @@ class MainActivity : Activity() {
                 "com.scopely.monopolygo", "com.discord",
                 "com.sec.android.gallery3d", "com.android.settings"
             )
-            tokens = seed.filter { entryByKey.containsKey(it) }.toMutableList()
-            setHomeTokens(tokens)
+            val chosen = seed.filter { entryByKey.containsKey(it) }
+            for ((i, token) in chosen.withIndex()) {
+                if (i < slots.size) slots[i] = token
+            }
+            if (chosen.isNotEmpty()) savePages()
         }
         val cells = ArrayList<Cell>()
-        for (token in tokens) {
-            if (token.startsWith("folder:")) {
-                val folder = folders.firstOrNull { it.id == token.removePrefix("folder:") }
-                if (folder != null && folder.keys.isNotEmpty()) {
-                    val icons = folder.keys.mapNotNull { entryByKey[it]?.icon }
-                    val face = Apps.folderIcon(this, icons)
-                    if (face != null) cells.add(Cell(folder.name, maybeBadged(token, face), token))
+        var clearedStale = false
+        for ((idx, token) in slots.withIndex()) {
+            when {
+                token == null -> cells.add(Cell("", blankIcon, "slot:$idx"))
+                token.startsWith("folder:") -> {
+                    val folder = folders.firstOrNull { it.id == token.removePrefix("folder:") }
+                    val face = if (folder != null && folder.keys.isNotEmpty()) {
+                        Apps.folderIcon(this, folder.keys.mapNotNull { entryByKey[it]?.icon })
+                    } else null
+                    if (folder != null && face != null) {
+                        cells.add(Cell(folder.name, maybeBadged(token, face), token))
+                    } else {
+                        slots[idx] = null
+                        clearedStale = true
+                        cells.add(Cell("", blankIcon, "slot:$idx"))
+                    }
                 }
-            } else {
-                val entry = entryByKey[token]
-                if (entry != null) cells.add(Cell(entry.label, maybeBadged(token, entry.icon), token))
+                else -> {
+                    val entry = entryByKey[token]
+                    if (entry != null) {
+                        cells.add(Cell(entry.label, maybeBadged(token, entry.icon), token))
+                    } else {
+                        slots[idx] = null
+                        clearedStale = true
+                        cells.add(Cell("", blankIcon, "slot:$idx"))
+                    }
+                }
             }
         }
+        if (clearedStale) savePages()
         homeAdapter.replace(cells)
         updatePageDots()
     }
@@ -470,45 +498,96 @@ class MainActivity : Activity() {
 
     // ---------- home screens (pages) ----------
 
-    private fun loadPages(): MutableList<MutableList<String>> {
+    private fun pageSize(): Int = prefs.getInt(KEY_COLUMNS, 4) * ROWS
+
+    private fun loadPages(): MutableList<MutableList<String?>> {
+        val size = pageSize()
         val raw = prefs.getString(KEY_PAGES, "") ?: ""
         if (raw.isNotEmpty()) {
             try {
                 val arr = JSONArray(raw)
-                val out = mutableListOf<MutableList<String>>()
+                val out = mutableListOf<MutableList<String?>>()
                 for (i in 0 until arr.length()) {
                     val page = arr.getJSONArray(i)
-                    val tokens = mutableListOf<String>()
-                    for (j in 0 until page.length()) tokens.add(page.getString(j))
-                    out.add(tokens)
+                    val slots = MutableList<String?>(size) { null }
+                    for (j in 0 until page.length()) {
+                        if (j >= size) break
+                        slots[j] = if (page.isNull(j)) null else page.getString(j)
+                    }
+                    out.add(slots)
                 }
                 if (out.isNotEmpty()) return out
             } catch (e: Exception) {
                 // fall through to migration
             }
         }
-        // First v1.2 run: whatever the single home screen held becomes screen 1.
+        // First run on the slot model: the old ordered list fills the first slots.
         val legacy = savedList(KEY_HOME)
-        return mutableListOf(legacy)
+        val slots = MutableList<String?>(size) { null }
+        for ((i, token) in legacy.withIndex()) {
+            if (i >= size) break
+            slots[i] = token
+        }
+        return mutableListOf(slots)
     }
 
     private fun savePages() {
         val arr = JSONArray()
-        for (page in pages) arr.put(JSONArray(page))
+        for (page in pages) {
+            val pa = JSONArray()
+            for (token in page) pa.put(token ?: JSONObject.NULL)
+            arr.put(pa)
+        }
         prefs.edit().putString(KEY_PAGES, arr.toString()).apply()
     }
 
-    private fun homeTokens(): MutableList<String> {
-        if (pages.isEmpty()) pages.add(mutableListOf())
+    /** Keep every page at columns x ROWS slots (column count can change in Settings). */
+    private fun normalizePages() {
+        val size = pageSize()
+        val overflow = mutableListOf<String>()
+        for (page in pages) {
+            if (page.size == size) continue
+            val tokens = page.filterNotNull()
+            page.clear()
+            for (i in 0 until size) page.add(tokens.getOrNull(i))
+            if (tokens.size > size) overflow.addAll(tokens.drop(size))
+        }
+        if (overflow.isNotEmpty()) {
+            val extra = MutableList<String?>(size) { null }
+            for ((i, token) in overflow.withIndex()) {
+                if (i >= size) break
+                extra[i] = token
+            }
+            pages.add(extra)
+        }
+    }
+
+    private fun curSlots(): MutableList<String?> {
+        if (pages.isEmpty()) pages.add(MutableList(pageSize()) { null })
         if (currentPage !in pages.indices) currentPage = 0
         return pages[currentPage]
     }
 
-    private fun setHomeTokens(tokens: List<String>) {
-        if (pages.isEmpty()) pages.add(mutableListOf())
-        if (currentPage !in pages.indices) currentPage = 0
-        pages[currentPage] = tokens.toMutableList()
+    /** Place a token in the first empty slot of a page. False when the page is full. */
+    private fun pageAdd(pageIdx: Int, token: String): Boolean {
+        if (pageIdx !in pages.indices) return false
+        val slots = pages[pageIdx]
+        val idx = slots.indexOf(null)
+        if (idx < 0) return false
+        slots[idx] = token
         savePages()
+        return true
+    }
+
+    /** Empty a token's slot on a page (slot positions never shift). */
+    private fun pageClearToken(pageIdx: Int, token: String) {
+        if (pageIdx !in pages.indices) return
+        val slots = pages[pageIdx]
+        val idx = slots.indexOf(token)
+        if (idx >= 0) {
+            slots[idx] = null
+            savePages()
+        }
     }
 
     private fun switchPage(target: Int) {
@@ -572,8 +651,7 @@ class MainActivity : Activity() {
     private fun deleteFolder(folder: Folder) {
         folders.remove(folder)
         saveFolders()
-        for (page in pages) page.remove("folder:${folder.id}")
-        savePages()
+        for (p in pages.indices) pageClearToken(p, "folder:${folder.id}")
         bindHome()
     }
 
@@ -671,14 +749,22 @@ class MainActivity : Activity() {
                         ).show()
                     }
                     "Remove this screen" -> {
-                        val items = homeTokens().toList()
+                        val items = curSlots().filterNotNull()
                         pages.removeAt(currentPage)
-                        if (items.isNotEmpty()) {
-                            pages[0].addAll(items.filter { !pages[0].contains(it) })
+                        var leftBehind = 0
+                        for (item in items) {
+                            if (!pageAdd(0, item)) leftBehind++
                         }
                         savePages()
                         if (currentPage >= pages.size) currentPage = pages.size - 1
                         bindHome()
+                        if (leftBehind > 0) {
+                            Toast.makeText(
+                                this,
+                                "$leftBehind app(s) didn't fit on screen 1 — they're still in the drawer",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
                     "Wallpaper" -> try {
                         startActivity(Intent(Intent.ACTION_SET_WALLPAPER))
@@ -695,6 +781,7 @@ class MainActivity : Activity() {
 
     private fun startCellDrag(view: View, token: String, source: Place) {
         if (selectMode) return
+        if (token.startsWith("slot:")) return
         dragToken = token
         dragSource = source
         dragSourcePage = currentPage
@@ -804,9 +891,11 @@ class MainActivity : Activity() {
                     val child = homeGrid.findChildViewUnder(event.x, event.y)
                     if (token != null && child == null) {
                         detachDragged(token)
-                        val list = homeTokens()
-                        if (!list.contains(token)) list.add(token)
-                        setHomeTokens(list)
+                        if (!pageAdd(currentPage, token)) {
+                            Toast.makeText(
+                                this@MainActivity, "That screen is full", Toast.LENGTH_SHORT
+                            ).show()
+                        }
                         bindHome()
                         bindDock()
                     }
@@ -856,10 +945,7 @@ class MainActivity : Activity() {
     /** Remove the dragged token from wherever it was picked up. */
     private fun detachDragged(token: String) {
         when (dragSource) {
-            Place.HOME -> {
-                if (dragSourcePage in pages.indices) pages[dragSourcePage].remove(token)
-                savePages()
-            }
+            Place.HOME -> pageClearToken(dragSourcePage, token)
             Place.DOCK -> {
                 val dock = savedList(KEY_DOCK)
                 if (dock.remove(token)) saveList(KEY_DOCK, dock)
@@ -885,14 +971,34 @@ class MainActivity : Activity() {
             bindHome()
             return
         }
-        // Home target.
-        if (token == targetToken && dragSource == Place.HOME && dragSourcePage == currentPage) {
+        // Home target: resolve the slot and whatever sits in it.
+        val slots = curSlots()
+        var targetIdx = -1
+        var occupant: String? = null
+        if (targetToken.startsWith("slot:")) {
+            targetIdx = targetToken.removePrefix("slot:").toIntOrNull() ?: -1
+            if (targetIdx in slots.indices) occupant = slots[targetIdx]
+        } else {
+            targetIdx = slots.indexOf(targetToken)
+            occupant = targetToken
+        }
+        if (targetIdx < 0) {
+            detachDragged(token)
+            if (!pageAdd(currentPage, token)) {
+                Toast.makeText(this, "That screen is full", Toast.LENGTH_SHORT).show()
+            }
+            bindHome()
+            bindDock()
+            return
+        }
+        val occ = occupant
+        if (occ != null && occ == token) {
             bindHome()
             return
         }
-        val targetIsFolder = targetToken.startsWith("folder:")
-        if (targetIsFolder && !token.startsWith("folder:")) {
-            val folder = folders.firstOrNull { it.id == targetToken.removePrefix("folder:") }
+        // Drop into a folder.
+        if (occ != null && occ.startsWith("folder:") && !token.startsWith("folder:")) {
+            val folder = folders.firstOrNull { it.id == occ.removePrefix("folder:") }
             detachDragged(token)
             if (folder != null && !folder.keys.contains(token)) {
                 folder.keys.add(token)
@@ -904,29 +1010,50 @@ class MainActivity : Activity() {
             return
         }
         // One app held over another app for a beat becomes a folder of the two.
-        if (!targetIsFolder && !token.startsWith("folder:") && token != targetToken && hoverMs >= 650) {
+        if (occ != null && !occ.startsWith("folder:") && !token.startsWith("folder:") &&
+            hoverMs >= 650
+        ) {
             detachDragged(token)
-            val list = homeTokens()
-            val idx = list.indexOf(targetToken)
             val folder = Folder(
                 "f${System.currentTimeMillis()}", "Folder",
-                mutableListOf(targetToken, token)
+                mutableListOf(occ, token)
             )
             folders.add(folder)
-            if (idx >= 0) list[idx] = "folder:${folder.id}" else list.add("folder:${folder.id}")
-            setHomeTokens(list)
+            slots[targetIdx] = "folder:${folder.id}"
+            savePages()
             saveFolders()
             bindHome()
             bindDock()
             homeGrid.post { openFolder(folder) }
             return
         }
-        // Plain move: insert at the target's position.
-        detachDragged(token)
-        val list = homeTokens()
-        val idx = list.indexOf(targetToken)
-        if (idx >= 0) list.add(idx, token) else if (!list.contains(token)) list.add(token)
-        setHomeTokens(list)
+        // Place / swap. Slot positions never shift.
+        if (occ == null) {
+            detachDragged(token)
+            slots[targetIdx] = token
+            savePages()
+        } else {
+            val srcIdx = if (dragSource == Place.HOME && dragSourcePage == currentPage) {
+                slots.indexOf(token)
+            } else -1
+            if (srcIdx >= 0) {
+                slots[srcIdx] = occ
+                slots[targetIdx] = token
+                savePages()
+            } else {
+                val emptyIdx = slots.indexOf(null)
+                if (emptyIdx < 0) {
+                    Toast.makeText(
+                        this, "That spot is taken and this screen is full", Toast.LENGTH_SHORT
+                    ).show()
+                    return
+                }
+                detachDragged(token)
+                slots[emptyIdx] = occ
+                slots[targetIdx] = token
+                savePages()
+            }
+        }
         bindHome()
         bindDock()
     }
@@ -981,10 +1108,7 @@ class MainActivity : Activity() {
                     folders.firstOrNull { it.id == token.removePrefix("folder:") }
                         ?.let { deleteFolder(it) }
                 } else {
-                    if (dragSourcePage in pages.indices) {
-                        pages[dragSourcePage].remove(token)
-                        savePages()
-                    }
+                    pageClearToken(dragSourcePage, token)
                     bindHome()
                 }
             }
@@ -1051,11 +1175,19 @@ class MainActivity : Activity() {
             val folder = Folder(
                 "f${System.currentTimeMillis()}", name, keys.toMutableList()
             )
+            if (curSlots().indexOf(null) < 0) {
+                Toast.makeText(
+                    this@MainActivity, "This screen is full — free a spot first",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@promptFolderName
+            }
             folders.add(folder)
-            for (page in pages) page.removeAll(keys)
-            pages[currentPage].add("folder:${folder.id}")
+            for (p in pages.indices) {
+                for (k in keys) pageClearToken(p, k)
+            }
+            pageAdd(currentPage, "folder:${folder.id}")
             saveFolders()
-            savePages()
             exitSelectMode()
             bindHome()
             Toast.makeText(this, "Folder \"$name\" created", Toast.LENGTH_SHORT).show()
@@ -1091,11 +1223,23 @@ class MainActivity : Activity() {
             .setTitle("Move ${selected.size} item(s) to…")
             .setItems(labels.toTypedArray()) { _, which ->
                 val moving = selected.toList()
-                for (page in pages) page.removeAll(moving)
-                pages[which].addAll(moving.filter { !pages[which].contains(it) })
+                for (p in pages.indices) {
+                    for (t in moving) pageClearToken(p, t)
+                }
+                var leftBehind = 0
+                for (t in moving) {
+                    if (!pageAdd(which, t)) leftBehind++
+                }
                 savePages()
                 exitSelectMode()
                 if (which != currentPage) switchPage(which) else bindHome()
+                if (leftBehind > 0) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "$leftBehind item(s) didn't fit on that screen",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
             .show()
     }
@@ -1363,6 +1507,9 @@ class MainActivity : Activity() {
             cornerRadius = dp(16).toFloat()
             setStroke(dp(2), 0x885ED6FF.toInt())
         }
+        // Size first: providers that are told their real size up front render
+        // correctly; ones told afterwards can sit on a loading screen.
+        applyWidgetOptions(id, span.first, span.second)
         val hostView = widgetHost.createView(this, id, info)
         hostView.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -1380,7 +1527,6 @@ class MainActivity : Activity() {
         })
         frame.setOnTouchListener { _, e -> gd.onTouchEvent(e); false }
         widgetStack.addView(frame)
-        applyWidgetOptions(id, span.first, span.second)
         widgetStack.visibility = View.VISIBLE
     }
 
