@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Jarvis icon pack — draws every icon as a gold line glyph on a dark navy plate.
-Runs in CI before the Gradle build; outputs 192x192 PNGs into drawable-xxxhdpi.
-Requires: Pillow."""
+"""Jarvis Launcher icons — Holo HUD style: gold line glyphs on dark glass
+plates with cyan holographic HUD rings. Drawn in CI before the Gradle build;
+outputs 192x192 PNGs into drawable-xxxhdpi. Requires: Pillow."""
 import math, os, sys
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageChops
 
 S = 1024
 OUT = 192
@@ -12,7 +12,7 @@ EDGE = (7, 28, 48)        # deep steel edge
 GOLD = (255, 207, 77)     # bright armor gold
 BR = (126, 226, 255)      # arc-reactor cyan (accent color)
 RING = (94, 214, 255)     # reactor ring
-W = 48                    # chunkier strokes so glyphs read at launcher size
+W = 34                    # fine HUD line weight (Holo HUD style)
 
 OUTDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                       "app", "src", "main", "res", "drawable-xxxhdpi")
@@ -20,17 +20,56 @@ OUTDIR = os.path.normpath(OUTDIR)
 os.makedirs(OUTDIR, exist_ok=True)
 
 def base():
-    img = Image.new("RGBA", (S, S), EDGE + (255,))
-    d = ImageDraw.Draw(img)
+    # dark glass plate with a soft vertical gradient
+    img = Image.new("RGBA", (S, S), (3, 10, 18, 255))
+    grad = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(grad)
+    for y in range(S):
+        t = y / S
+        gd.line([(0, y), (S, y)],
+                fill=(int(9 + 7 * t), int(30 + 20 * t), int(52 + 28 * t), 255))
     m = 26
-    d.rounded_rectangle([m, m, S - m, S - m], radius=210, fill=BG + (255,))
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([m, m, S - m, S - m], radius=210, fill=255)
+    img.paste(grad, (0, 0), mask)
+    # diagonal glass sheen, clipped to the plate
+    sheen = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sheen)
+    sd.polygon([(120, 1024), (1024, 120), (1024, 360), (360, 1024)], fill=(150, 225, 255, 30))
+    sheen.putalpha(ImageChops.multiply(sheen.split()[3], mask))
+    img.alpha_composite(sheen.filter(ImageFilter.GaussianBlur(50)))
     # soft reactor halo behind the glyph
     halo = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    hd = ImageDraw.Draw(halo)
-    hd.ellipse([212, 212, 812, 812], fill=(70, 190, 255, 90))
+    ImageDraw.Draw(halo).ellipse([232, 232, 792, 792], fill=(70, 190, 255, 70))
     img.alpha_composite(halo.filter(ImageFilter.GaussianBlur(110)))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([m + 14, m + 14, S - m - 14, S - m - 14], radius=196, outline=RING, width=9)
+    # rim light: blurred glow pass + crisp edge
+    glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).rounded_rectangle([m, m, S - m, S - m], radius=210,
+                                           outline=(94, 214, 255, 170), width=10)
+    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(16)))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([m, m, S - m, S - m], radius=210, outline=(155, 232, 255, 255), width=5)
+    # corner brackets
+    B, L, BW = 74, 96, 9
+    for (x, y, sx, sy) in ((B, B, 1, 1), (S - B, B, -1, 1), (B, S - B, 1, -1), (S - B, S - B, -1, -1)):
+        d.line([(x, y), (x + sx * L, y)], fill=(126, 226, 255, 220), width=BW)
+        d.line([(x, y), (x, y + sy * L)], fill=(126, 226, 255, 220), width=BW)
+    # HUD rings: dashed outer ring with ticks, thin inner ring, two nodes
+    cx = cy = 512
+    for a0 in range(0, 360, 36):
+        d.arc([cx - 336, cy - 336, cx + 336, cy + 336], start=a0, end=a0 + 22,
+              fill=(94, 214, 255, 215), width=6)
+    for a in range(0, 360, 15):
+        r1, r2 = 318, 344
+        x1, y1 = cx + r1 * math.cos(math.radians(a)), cy + r1 * math.sin(math.radians(a))
+        x2, y2 = cx + r2 * math.cos(math.radians(a)), cy + r2 * math.sin(math.radians(a))
+        d.line([(x1, y1), (x2, y2)], fill=(94, 214, 255, 150), width=4)
+    d.ellipse([cx - 284, cy - 284, cx + 284, cy + 284], outline=(126, 226, 255, 150), width=3)
+    for a in (38, 218):
+        x, y = cx + 336 * math.cos(math.radians(a)), cy + 336 * math.sin(math.radians(a))
+        d.ellipse([x - 15, y - 15, x + 15, y + 15], fill=(160, 235, 255, 255))
+        d.ellipse([x - 6, y - 6, x + 6, y + 6], fill=(255, 255, 255, 255))
     return img, d
 
 def save(img, name):
@@ -47,7 +86,7 @@ def line(d, p, fill=GOLD, w=W):
 
 # ---------- base set ----------
 img, d = base()  # phone — crescent handset over the top
-line(d, pts(512, 512, 215, 150, 390), w=84)
+line(d, pts(512, 512, 215, 150, 390), w=62)
 for a in (150, 30):
     x, y = 512 + 215 * math.cos(math.radians(a)), 512 + 215 * math.sin(math.radians(a))
     d.ellipse([x - 60, y - 60, x + 60, y + 60], fill=GOLD)

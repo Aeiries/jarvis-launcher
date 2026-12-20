@@ -92,7 +92,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:background="#CC0F3658">
+            android:background="#D9061626">
 
             <View
                 android:layout_width="match_parent"
@@ -133,7 +133,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:background="#F2072C48"
+        android:background="#F2030E1C"
         android:visibility="gone">
 
         <EditText
@@ -147,7 +147,7 @@
             android:textSize="16sp"
             android:padding="12dp"
             android:singleLine="true"
-            android:background="#1A4A73" />
+            android:background="#12314D" />
 
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/drawerGrid"
