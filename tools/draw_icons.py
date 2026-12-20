@@ -313,6 +313,24 @@ d.polygon([(512, 722), (402, 602), (402, 512), (462, 472), (512, 532), (562, 472
            (622, 512), (622, 602)], fill=BR)
 save(img, "haven")
 
+img, d = base()  # bill organizer — receipt with lines and total
+d.rounded_rectangle([332, 212, 692, 812], radius=48, outline=GOLD, width=W)
+for yy in (372, 482, 592):
+    line(d, [(412, yy), (612, yy)], fill=BR, w=30)
+line(d, [(412, 712), (532, 712)], w=34)
+d.ellipse([566, 678, 634, 746], fill=GOLD)
+save(img, "billorganizer")
+
+img, d = base()  # house details — house with door and windows (no heart)
+d.polygon([(512, 192), (842, 492), (732, 492), (732, 822), (292, 822), (292, 492), (182, 492)],
+          outline=GOLD, width=W)
+line(d, [(512, 262), (512, 262)], w=W)
+d.rectangle([452, 622, 572, 822], outline=BR, width=30)
+d.ellipse([536, 716, 566, 746], fill=BR)
+for (wx, wy) in ((352, 552), (612, 552)):
+    d.rectangle([wx, wy, wx + 60, wy + 60], outline=BR, width=22)
+save(img, "housedeetails")
+
 # ---------- launcher support art ----------
 img, d = base()  # iconback: empty plate stamped behind unthemed apps
 img.convert("RGB").resize((OUT, OUT), Image.LANCZOS).save(os.path.join(OUTDIR, "iconback.png"))

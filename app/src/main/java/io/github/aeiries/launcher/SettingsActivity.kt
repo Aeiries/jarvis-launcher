@@ -71,6 +71,17 @@ class SettingsActivity : Activity() {
             }
         })
 
+        root.addView(CheckBox(this).apply {
+            text = "Show clock on home screen"
+            textSize = 16f
+            setTextColor(cream)
+            isChecked = prefs.getBoolean("clock_on", true)
+            setPadding(0, px(4), 0, px(8))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("clock_on", checked).apply()
+            }
+        })
+
         fun actionButton(label: String, action: () -> Unit) {
             root.addView(Button(this).apply {
                 text = label

@@ -4,86 +4,144 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <!-- Home screen -->
+    <!-- ======================= HOME ======================= -->
     <LinearLayout
         android:id="@+id/homeLayout"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical"
-        android:paddingTop="36dp">
+        android:orientation="vertical">
 
-        <FrameLayout
-            android:id="@+id/widgetContainer"
+        <!-- Jarvis clock header -->
+        <LinearLayout
+            android:id="@+id/clockLayout"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginLeft="12dp"
-            android:layout_marginRight="12dp"
-            android:visibility="gone" />
+            android:orientation="vertical"
+            android:gravity="center_horizontal"
+            android:paddingTop="18dp"
+            android:paddingBottom="6dp">
+
+            <TextView
+                android:id="@+id/clockTime"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="--:--"
+                android:textColor="#FFD97A"
+                android:textSize="34sp"
+                android:textStyle="bold"
+                android:letterSpacing="0.06"
+                android:shadowColor="#AA000000"
+                android:shadowDx="0"
+                android:shadowDy="2"
+                android:shadowRadius="6" />
+
+            <TextView
+                android:id="@+id/clockDate"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text=""
+                android:textColor="#A8C6DE"
+                android:textSize="13sp"
+                android:letterSpacing="0.18"
+                android:shadowColor="#AA000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="4" />
+
+            <View
+                android:layout_width="180dp"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:background="#665ED6FF" />
+        </LinearLayout>
+
+        <!-- Widget stack (up to 3) -->
+        <LinearLayout
+            android:id="@+id/widgetStack"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
+            android:paddingTop="6dp" />
 
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/homeGrid"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:clipToPadding="false"
-            android:padding="8dp" />
+            android:padding="8dp"
+            android:clipToPadding="false" />
 
         <!-- Dock -->
         <LinearLayout
+            android:id="@+id/dockBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_margin="10dp"
-            android:background="#CC0F3658"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="6dp">
+            android:orientation="vertical"
+            android:background="#CC0F3658">
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="#885ED6FF" />
 
             <LinearLayout
-                android:id="@+id/dockRow"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:orientation="horizontal" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:padding="6dp">
 
-            <ImageButton
-                android:id="@+id/drawerButton"
-                android:layout_width="52dp"
-                android:layout_height="52dp"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="All apps"
-                android:src="@drawable/ic_jarvis" />
+                <LinearLayout
+                    android:id="@+id/dockRow"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="horizontal"
+                    android:gravity="center" />
+
+                <ImageButton
+                    android:id="@+id/drawerButton"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:src="@drawable/ic_jarvis"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="All apps"
+                    android:scaleType="fitCenter"
+                    android:padding="4dp" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
-    <!-- App drawer -->
+    <!-- ======================= DRAWER ======================= -->
     <LinearLayout
         android:id="@+id/drawerLayout"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#F2072C48"
         android:orientation="vertical"
-        android:paddingTop="36dp"
+        android:background="#F2072C48"
         android:visibility="gone">
 
         <EditText
             android:id="@+id/searchInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_margin="12dp"
-            android:background="#1A5ED6FF"
+            android:layout_margin="14dp"
             android:hint="Search apps"
-            android:imeOptions="actionSearch"
-            android:inputType="text"
-            android:padding="12dp"
             android:textColor="#F2F9FF"
-            android:textColorHint="#A8C6DE" />
+            android:textColorHint="#8FB6D9"
+            android:textSize="16sp"
+            android:padding="12dp"
+            android:singleLine="true"
+            android:background="#1A4A73" />
 
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/drawerGrid"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:padding="8dp" />
+            android:padding="8dp"
+            android:clipToPadding="false" />
     </LinearLayout>
 </FrameLayout>

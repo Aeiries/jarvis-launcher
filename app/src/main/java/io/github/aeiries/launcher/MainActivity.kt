@@ -7,8 +7,11 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -16,7 +19,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -24,6 +26,11 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -31,50 +38,97 @@ class MainActivity : Activity() {
         private const val HOST_ID = 4211
         private const val REQ_PICK_WIDGET = 1001
         private const val REQ_CONFIG_WIDGET = 1002
+        private const val MAX_WIDGETS = 3
         private const val PREFS = "jarvis-launcher"
         private const val KEY_HOME = "home_pkgs"
         private const val KEY_DOCK = "dock_pkgs"
-        private const val KEY_WIDGET = "widget_id"
+        private const val KEY_WIDGETS = "widget_ids"
+        private const val KEY_OLD_WIDGET = "widget_id"
+        private const val KEY_FOLDERS = "folders_json"
         private const val KEY_COLUMNS = "columns"
         private const val KEY_LABELS = "labels_on"
+        private const val KEY_CLOCK = "clock_on"
     }
 
+    data class Folder(val id: String, var name: String, val keys: MutableList<String>)
+
+    /** One cell on the home grid: an app/web entry, or a folder. */
+    data class Cell(val label: String, val icon: Bitmap, val token: String)
+
+    private lateinit var rootLayout: View
     private lateinit var homeGrid: RecyclerView
     private lateinit var drawerGrid: RecyclerView
     private lateinit var drawerLayout: View
     private lateinit var homeLayout: View
     private lateinit var dockRow: LinearLayout
-    private lateinit var widgetContainer: FrameLayout
+    private lateinit var widgetStack: LinearLayout
     private lateinit var searchInput: EditText
+    private lateinit var clockLayout: View
+    private lateinit var clockTime: TextView
+    private lateinit var clockDate: TextView
 
     private lateinit var widgetManager: AppWidgetManager
     private lateinit var widgetHost: AppWidgetHost
-    private var widgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+    private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
 
     private var allApps: List<AppEntry> = emptyList()
-    private lateinit var homeAdapter: AppAdapter
-    private lateinit var drawerAdapter: AppAdapter
+    private val entryByKey = HashMap<String, AppEntry>()
+    private var folders: MutableList<Folder> = mutableListOf()
+
+    private lateinit var homeAdapter: CellAdapter
+    private lateinit var drawerAdapter: CellAdapter
 
     private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
+    private val clockHandler = Handler(Looper.getMainLooper())
+    private val clockTick = object : Runnable {
+        override fun run() {
+            updateClock()
+            clockHandler.postDelayed(this, 20_000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        rootLayout = findViewById(R.id.rootLayout)
         homeGrid = findViewById(R.id.homeGrid)
         drawerGrid = findViewById(R.id.drawerGrid)
         drawerLayout = findViewById(R.id.drawerLayout)
         homeLayout = findViewById(R.id.homeLayout)
         dockRow = findViewById(R.id.dockRow)
-        widgetContainer = findViewById(R.id.widgetContainer)
+        widgetStack = findViewById(R.id.widgetStack)
         searchInput = findViewById(R.id.searchInput)
+        clockLayout = findViewById(R.id.clockLayout)
+        clockTime = findViewById(R.id.clockTime)
+        clockDate = findViewById(R.id.clockDate)
+
+        // Keep everything clear of the status bar and the system nav buttons:
+        // pad the root by the system insets so the dock sits ABOVE back/home/recents.
+        rootLayout.setOnApplyWindowInsetsListener { v, insets ->
+            v.setPadding(
+                insets.systemWindowInsetLeft,
+                insets.systemWindowInsetTop,
+                insets.systemWindowInsetRight,
+                insets.systemWindowInsetBottom
+            )
+            insets
+        }
+        rootLayout.requestApplyInsets()
 
         widgetManager = AppWidgetManager.getInstance(this)
         widgetHost = AppWidgetHost(this, HOST_ID)
 
         val columns = prefs.getInt(KEY_COLUMNS, 4)
-        homeAdapter = AppAdapter(mutableListOf(), Mode.HOME)
-        drawerAdapter = AppAdapter(mutableListOf(), Mode.DRAWER)
+        homeAdapter = CellAdapter(mutableListOf()) { cell, longPress ->
+            if (longPress) onHomeCellLongPress(cell) else onHomeCellClick(cell)
+        }
+        drawerAdapter = CellAdapter(mutableListOf()) { cell, longPress ->
+            val entry = entryByKey[cell.token]
+            if (entry != null) {
+                if (longPress) showEntryMenu(entry, Place.DRAWER) else launch(entry)
+            }
+        }
         homeGrid.layoutManager = GridLayoutManager(this, columns)
         homeGrid.adapter = homeAdapter
         drawerGrid.layoutManager = GridLayoutManager(this, columns)
@@ -84,42 +138,46 @@ class MainActivity : Activity() {
         drawerBtn.setOnClickListener { showDrawer() }
         drawerBtn.setOnLongClickListener { showHomeMenu(); true }
         homeGrid.setOnLongClickListener { showHomeMenu(); true }
-        findViewById<View>(R.id.homeLayout).setOnLongClickListener { showHomeMenu(); true }
 
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
                 val q = s?.toString()?.trim()?.lowercase().orEmpty()
                 drawerAdapter.replace(
-                    if (q.isEmpty()) allApps
-                    else allApps.filter { it.label.lowercase().contains(q) }
+                    drawerCells().filter { q.isEmpty() || it.label.lowercase().contains(q) }
                 )
             }
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
 
+        folders = loadFolders()
+        migrateOldWidgetPref()
         loadApps()
-        restoreWidget()
+        restoreWidgets()
     }
 
     override fun onStart() {
         super.onStart()
         widgetHost.startListening()
+        clockHandler.post(clockTick)
     }
 
     override fun onStop() {
         super.onStop()
         widgetHost.stopListening()
+        clockHandler.removeCallbacks(clockTick)
     }
 
     override fun onResume() {
         super.onResume()
-        // Settings may have changed columns/labels.
         val columns = prefs.getInt(KEY_COLUMNS, 4)
         (homeGrid.layoutManager as? GridLayoutManager)?.spanCount = columns
         (drawerGrid.layoutManager as? GridLayoutManager)?.spanCount = columns
         homeAdapter.labelsOn = prefs.getBoolean(KEY_LABELS, true)
         drawerAdapter.labelsOn = prefs.getBoolean(KEY_LABELS, true)
+        clockLayout.visibility =
+            if (prefs.getBoolean(KEY_CLOCK, true)) View.VISIBLE else View.GONE
+        updateClock()
         homeAdapter.notifyDataSetChanged()
         drawerAdapter.notifyDataSetChanged()
     }
@@ -134,18 +192,35 @@ class MainActivity : Activity() {
         if (drawerLayout.visibility == View.VISIBLE) hideDrawer()
     }
 
-    // ---------- apps ----------
+    // ---------- clock ----------
+
+    private fun updateClock() {
+        val now = Date()
+        clockTime.text = SimpleDateFormat("h:mm a", Locale.US).format(now)
+        clockDate.text = SimpleDateFormat("EEEE, MMMM d", Locale.US).format(now).uppercase()
+    }
+
+    // ---------- apps & cells ----------
 
     private fun loadApps() {
         Thread {
             val apps = Apps.loadApps(this)
+            val webs = Apps.webApps(this)
             runOnUiThread {
                 allApps = apps
-                drawerAdapter.replace(apps)
+                entryByKey.clear()
+                for (e in apps + webs) entryByKey[e.key] = e
+                drawerAdapter.replace(drawerCells())
                 bindHome()
                 bindDock()
             }
         }.start()
+    }
+
+    private fun drawerCells(): List<Cell> {
+        return entryByKey.values
+            .sortedBy { it.label.lowercase() }
+            .map { Cell(it.label, it.icon, it.key) }
     }
 
     private fun savedList(key: String): MutableList<String> {
@@ -158,9 +233,8 @@ class MainActivity : Activity() {
     }
 
     private fun bindHome() {
-        var pkgs = savedList(KEY_HOME)
-        if (pkgs.isEmpty()) {
-            // First run: seed with the essentials + his apps, if installed.
+        var tokens = savedList(KEY_HOME)
+        if (tokens.isEmpty()) {
             val seed = listOf(
                 "com.google.android.dialer", "com.google.android.apps.messaging",
                 "com.android.chrome", "com.sec.android.app.camera",
@@ -168,25 +242,39 @@ class MainActivity : Activity() {
                 "com.scopely.monopolygo", "com.discord",
                 "com.sec.android.gallery3d", "com.android.settings"
             )
-            pkgs = seed.filter { Apps.findByPackage(allApps, it) != null }.toMutableList()
-            saveList(KEY_HOME, pkgs)
+            tokens = seed.filter { entryByKey.containsKey(it) }.toMutableList()
+            saveList(KEY_HOME, tokens)
         }
-        homeAdapter.replace(pkgs.mapNotNull { Apps.findByPackage(allApps, it) })
+        val cells = ArrayList<Cell>()
+        for (token in tokens) {
+            if (token.startsWith("folder:")) {
+                val folder = folders.firstOrNull { it.id == token.removePrefix("folder:") }
+                if (folder != null && folder.keys.isNotEmpty()) {
+                    val icons = folder.keys.mapNotNull { entryByKey[it]?.icon }
+                    val face = Apps.folderIcon(this, icons)
+                    if (face != null) cells.add(Cell(folder.name, face, token))
+                }
+            } else {
+                val entry = entryByKey[token]
+                if (entry != null) cells.add(Cell(entry.label, entry.icon, token))
+            }
+        }
+        homeAdapter.replace(cells)
     }
 
     private fun bindDock() {
-        var pkgs = savedList(KEY_DOCK)
-        if (pkgs.isEmpty()) {
+        var tokens = savedList(KEY_DOCK)
+        if (tokens.isEmpty()) {
             val seed = listOf(
                 "com.google.android.dialer", "com.google.android.apps.messaging",
                 "com.android.chrome", "com.sec.android.app.camera"
             )
-            pkgs = seed.filter { Apps.findByPackage(allApps, it) != null }.toMutableList()
-            saveList(KEY_DOCK, pkgs)
+            tokens = seed.filter { entryByKey.containsKey(it) }.toMutableList()
+            saveList(KEY_DOCK, tokens)
         }
         dockRow.removeAllViews()
-        for (pkg in pkgs) {
-            val entry = Apps.findByPackage(allApps, pkg) ?: continue
+        for (token in tokens) {
+            val entry = entryByKey[token] ?: continue
             val iv = ImageView(this).apply {
                 setImageBitmap(entry.icon)
                 val size = (54 * resources.displayMetrics.density).toInt()
@@ -195,7 +283,7 @@ class MainActivity : Activity() {
                 }
                 contentDescription = entry.label
                 setOnClickListener { launch(entry) }
-                setOnLongClickListener { showEntryMenu(entry, Mode.DOCK); true }
+                setOnLongClickListener { showEntryMenu(entry, Place.DOCK); true }
             }
             dockRow.addView(iv)
         }
@@ -203,59 +291,235 @@ class MainActivity : Activity() {
 
     private fun launch(entry: AppEntry) {
         try {
-            val intent = Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
-                .setComponent(ComponentName(entry.packageName, entry.activityName))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            startActivity(intent)
+            if (entry.isWeb) {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(entry.url)))
+            } else {
+                val intent = Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(ComponentName(entry.packageName, entry.activityName))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                startActivity(intent)
+            }
             hideDrawer()
         } catch (e: Exception) {
             Toast.makeText(this, "Couldn't open ${entry.label}", Toast.LENGTH_SHORT).show()
         }
     }
 
-    // ---------- menus ----------
+    private fun onHomeCellClick(cell: Cell) {
+        if (cell.token.startsWith("folder:")) {
+            val folder = folders.firstOrNull { it.id == cell.token.removePrefix("folder:") }
+            if (folder != null) openFolder(folder)
+        } else {
+            entryByKey[cell.token]?.let { launch(it) }
+        }
+    }
 
-    enum class Mode { HOME, DOCK, DRAWER }
+    private fun onHomeCellLongPress(cell: Cell) {
+        if (cell.token.startsWith("folder:")) {
+            val folder = folders.firstOrNull { it.id == cell.token.removePrefix("folder:") }
+            if (folder != null) showFolderMenu(folder)
+        } else {
+            entryByKey[cell.token]?.let { showEntryMenu(it, Place.HOME) }
+        }
+    }
 
-    private fun showEntryMenu(entry: AppEntry, mode: Mode) {
-        val options = mutableListOf<String>()
-        when (mode) {
-            Mode.HOME -> options.add("Remove from home")
-            Mode.DOCK -> options.add("Remove from dock")
-            Mode.DRAWER -> {
-                options.add("Add to home")
-                options.add("Add to dock")
+    // ---------- folders ----------
+
+    private fun loadFolders(): MutableList<Folder> {
+        val raw = prefs.getString(KEY_FOLDERS, "") ?: ""
+        if (raw.isEmpty()) return mutableListOf()
+        val out = mutableListOf<Folder>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val keys = mutableListOf<String>()
+                val ka = o.optJSONArray("pkgs") ?: JSONArray()
+                for (j in 0 until ka.length()) keys.add(ka.getString(j))
+                out.add(Folder(o.getString("id"), o.optString("name", "Folder"), keys))
+            }
+        } catch (e: Exception) {
+            // corrupted prefs: start clean rather than crash the home screen
+        }
+        return out
+    }
+
+    private fun saveFolders() {
+        val arr = JSONArray()
+        for (f in folders) {
+            val o = JSONObject()
+            o.put("id", f.id)
+            o.put("name", f.name)
+            o.put("pkgs", JSONArray(f.keys))
+            arr.put(o)
+        }
+        prefs.edit().putString(KEY_FOLDERS, arr.toString()).apply()
+    }
+
+    private fun openFolder(folder: Folder) {
+        val members = folder.keys.mapNotNull { entryByKey[it] }
+        if (members.isEmpty()) {
+            Toast.makeText(this, "That folder is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dialogRef = arrayOfNulls<AlertDialog>(1)
+        val grid = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(this@MainActivity, prefs.getInt(KEY_COLUMNS, 4))
+            setPadding(16, 16, 16, 16)
+        }
+        val adapter = CellAdapter(members.map { Cell(it.label, it.icon, it.key) }.toMutableList()) { cell, longPress ->
+            val entry = entryByKey[cell.token]
+            if (entry == null) return@CellAdapter
+            if (longPress) {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(entry.label)
+                    .setItems(arrayOf("Remove from folder")) { _, _ ->
+                        folder.keys.remove(entry.key)
+                        saveFolders(); bindHome()
+                        dialogRef[0]?.dismiss()
+                        if (folder.keys.isNotEmpty()) openFolder(folder)
+                    }
+                    .show()
+            } else {
+                dialogRef[0]?.dismiss()
+                launch(entry)
             }
         }
-        options.add("App info")
-        options.add("Uninstall")
+        adapter.labelsOn = prefs.getBoolean(KEY_LABELS, true)
+        grid.adapter = adapter
+        dialogRef[0] = AlertDialog.Builder(this)
+            .setTitle(folder.name)
+            .setView(grid)
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun promptFolderName(title: String, initial: String, onName: (String) -> Unit) {
+        val input = EditText(this).apply {
+            setText(initial)
+            setSelection(initial.length)
+            hint = "Folder name"
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty()) onName(name)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun addToFolderFlow(entry: AppEntry) {
+        val options = folders.map { it.name }.toMutableList()
+        options.add("＋ New folder")
+        AlertDialog.Builder(this)
+            .setTitle("Add ${entry.label} to…")
+            .setItems(options.toTypedArray()) { _, which ->
+                if (which == folders.size) {
+                    promptFolderName("New folder", "") { name ->
+                        val folder = Folder("f${System.currentTimeMillis()}", name, mutableListOf(entry.key))
+                        folders.add(folder)
+                        saveFolders()
+                        val home = savedList(KEY_HOME)
+                        val token = "folder:${folder.id}"
+                        if (!home.contains(token)) {
+                            home.add(token); saveList(KEY_HOME, home)
+                        }
+                        bindHome()
+                        hideDrawer()
+                    }
+                } else {
+                    val folder = folders[which]
+                    if (!folder.keys.contains(entry.key)) {
+                        folder.keys.add(entry.key)
+                        saveFolders()
+                    }
+                    val home = savedList(KEY_HOME)
+                    val token = "folder:${folder.id}"
+                    if (!home.contains(token)) {
+                        home.add(token); saveList(KEY_HOME, home)
+                    }
+                    bindHome()
+                    hideDrawer()
+                }
+            }
+            .show()
+    }
+
+    private fun showFolderMenu(folder: Folder) {
+        AlertDialog.Builder(this)
+            .setTitle(folder.name)
+            .setItems(arrayOf("Open", "Rename", "Delete folder")) { _, which ->
+                when (which) {
+                    0 -> openFolder(folder)
+                    1 -> promptFolderName("Rename folder", folder.name) { name ->
+                        folder.name = name; saveFolders(); bindHome()
+                    }
+                    2 -> {
+                        folders.remove(folder)
+                        saveFolders()
+                        val home = savedList(KEY_HOME)
+                        home.remove("folder:${folder.id}")
+                        saveList(KEY_HOME, home)
+                        bindHome()
+                    }
+                }
+            }
+            .show()
+    }
+
+    // ---------- menus ----------
+
+    enum class Place { HOME, DOCK, DRAWER }
+
+    private fun showEntryMenu(entry: AppEntry, place: Place) {
+        val options = mutableListOf<String>()
+        when (place) {
+            Place.HOME -> {
+                options.add("Remove from home")
+                options.add("Add to folder…")
+            }
+            Place.DOCK -> options.add("Remove from dock")
+            Place.DRAWER -> {
+                options.add("Add to home")
+                options.add("Add to dock")
+                options.add("Add to folder…")
+            }
+        }
+        if (!entry.isWeb) {
+            options.add("App info")
+            options.add("Uninstall")
+        }
         AlertDialog.Builder(this)
             .setTitle(entry.label)
             .setItems(options.toTypedArray()) { _, which ->
                 when (options[which]) {
                     "Remove from home" -> {
-                        val list = savedList(KEY_HOME); list.remove(entry.packageName)
+                        val list = savedList(KEY_HOME); list.remove(entry.key)
                         saveList(KEY_HOME, list); bindHome()
                     }
                     "Remove from dock" -> {
-                        val list = savedList(KEY_DOCK); list.remove(entry.packageName)
+                        val list = savedList(KEY_DOCK); list.remove(entry.key)
                         saveList(KEY_DOCK, list); bindDock()
                     }
                     "Add to home" -> {
                         val list = savedList(KEY_HOME)
-                        if (!list.contains(entry.packageName)) {
-                            list.add(entry.packageName); saveList(KEY_HOME, list); bindHome()
+                        if (!list.contains(entry.key)) {
+                            list.add(entry.key); saveList(KEY_HOME, list); bindHome()
                         }
                         hideDrawer()
                     }
                     "Add to dock" -> {
                         val list = savedList(KEY_DOCK)
-                        if (!list.contains(entry.packageName)) {
-                            list.add(entry.packageName); saveList(KEY_DOCK, list); bindDock()
+                        if (!list.contains(entry.key)) {
+                            list.add(entry.key); saveList(KEY_DOCK, list); bindDock()
                         }
                         hideDrawer()
                     }
+                    "Add to folder…" -> addToFolderFlow(entry)
                     "App info" -> startActivity(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                             .setData(Uri.parse("package:${entry.packageName}"))
@@ -270,13 +534,13 @@ class MainActivity : Activity() {
     }
 
     private fun showHomeMenu() {
-        val options = arrayOf("Add widget", "Remove widget", "Wallpaper", "Launcher settings")
+        val options = arrayOf("Add widget", "Remove a widget", "Wallpaper", "Launcher settings")
         AlertDialog.Builder(this)
             .setTitle("Jarvis Launcher")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> pickWidget()
-                    1 -> removeWidget()
+                    1 -> removeWidgetFlow()
                     2 -> try {
                         startActivity(Intent(Intent.ACTION_SET_WALLPAPER))
                     } catch (e: Exception) {
@@ -303,7 +567,31 @@ class MainActivity : Activity() {
 
     // ---------- widgets ----------
 
+    private fun migrateOldWidgetPref() {
+        val old = prefs.getInt(KEY_OLD_WIDGET, AppWidgetManager.INVALID_APPWIDGET_ID)
+        if (old != AppWidgetManager.INVALID_APPWIDGET_ID && prefs.getString(KEY_WIDGETS, "").isNullOrEmpty()) {
+            prefs.edit()
+                .putString(KEY_WIDGETS, old.toString())
+                .remove(KEY_OLD_WIDGET)
+                .apply()
+        }
+    }
+
+    private fun savedWidgetIds(): MutableList<Int> {
+        val raw = prefs.getString(KEY_WIDGETS, "") ?: ""
+        if (raw.isEmpty()) return mutableListOf()
+        return raw.split(",").mapNotNull { it.trim().toIntOrNull() }.toMutableList()
+    }
+
+    private fun saveWidgetIds(ids: List<Int>) {
+        prefs.edit().putString(KEY_WIDGETS, ids.joinToString(",")).apply()
+    }
+
     private fun pickWidget() {
+        if (widgetStack.childCount >= MAX_WIDGETS) {
+            Toast.makeText(this, "Three widgets max for now", Toast.LENGTH_SHORT).show()
+            return
+        }
         val id = widgetHost.allocateAppWidgetId()
         val pick = Intent(AppWidgetManager.ACTION_APPWIDGET_PICK)
             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
@@ -315,39 +603,51 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun removeWidget() {
-        if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            widgetHost.deleteAppWidgetId(widgetId)
-            widgetId = AppWidgetManager.INVALID_APPWIDGET_ID
-            prefs.edit().remove(KEY_WIDGET).apply()
+    private fun removeWidgetFlow() {
+        val ids = savedWidgetIds()
+        if (ids.isEmpty()) {
+            Toast.makeText(this, "No widgets to remove", Toast.LENGTH_SHORT).show()
+            return
         }
-        widgetContainer.removeAllViews()
-        widgetContainer.visibility = View.GONE
+        val labels = ids.map { id ->
+            widgetManager.getAppWidgetInfo(id)?.loadLabel(packageManager) ?: "Widget"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Remove which widget?")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val id = ids[which]
+                widgetHost.deleteAppWidgetId(id)
+                ids.remove(id)
+                saveWidgetIds(ids)
+                restoreWidgets()
+            }
+            .show()
     }
 
-    private fun restoreWidget() {
-        val saved = prefs.getInt(KEY_WIDGET, AppWidgetManager.INVALID_APPWIDGET_ID)
-        if (saved != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            val info = widgetManager.getAppWidgetInfo(saved)
+    private fun restoreWidgets() {
+        widgetStack.removeAllViews()
+        val kept = mutableListOf<Int>()
+        for (id in savedWidgetIds()) {
+            val info = widgetManager.getAppWidgetInfo(id)
             if (info != null) {
-                widgetId = saved
-                attachWidget(info)
-            } else {
-                prefs.edit().remove(KEY_WIDGET).apply()
+                attachWidget(id, info)
+                kept.add(id)
             }
         }
+        if (kept.size != savedWidgetIds().size) saveWidgetIds(kept)
+        widgetStack.visibility = if (kept.isEmpty()) View.GONE else View.VISIBLE
     }
 
-    private fun attachWidget(info: AppWidgetProviderInfo) {
-        val view = widgetHost.createView(this, widgetId, info)
+    private fun attachWidget(id: Int, info: AppWidgetProviderInfo) {
+        val view = widgetHost.createView(this, id, info)
         val heightDp = info.minHeight.coerceIn(90, 260)
-        view.layoutParams = FrameLayout.LayoutParams(
+        view.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             (heightDp * resources.displayMetrics.density).toInt()
-        )
-        widgetContainer.removeAllViews()
-        widgetContainer.addView(view)
-        widgetContainer.visibility = View.VISIBLE
+        ).apply { topMargin = (4 * resources.displayMetrics.density).toInt() }
+        view.tag = id
+        widgetStack.addView(view)
+        widgetStack.visibility = View.VISIBLE
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -355,7 +655,8 @@ class MainActivity : Activity() {
         if (requestCode == REQ_PICK_WIDGET || requestCode == REQ_CONFIG_WIDGET) {
             val id = data?.getIntExtra(
                 AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID
-            ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
+            ) ?: pendingWidgetId.takeIf { it != AppWidgetManager.INVALID_APPWIDGET_ID }
+            ?: AppWidgetManager.INVALID_APPWIDGET_ID
             if (resultCode == RESULT_OK && id != AppWidgetManager.INVALID_APPWIDGET_ID) {
                 val info = widgetManager.getAppWidgetInfo(id)
                 if (info == null) {
@@ -363,6 +664,7 @@ class MainActivity : Activity() {
                     return
                 }
                 if (requestCode == REQ_PICK_WIDGET && info.configure != null) {
+                    pendingWidgetId = id
                     val config = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
                         .setComponent(info.configure)
                         .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
@@ -373,12 +675,15 @@ class MainActivity : Activity() {
                         // fall through and attach without configuring
                     }
                 }
-                removeWidgetSilently()
-                widgetId = id
-                prefs.edit().putInt(KEY_WIDGET, id).apply()
-                attachWidget(info)
+                pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+                val ids = savedWidgetIds()
+                if (!ids.contains(id)) {
+                    ids.add(id); saveWidgetIds(ids)
+                }
+                attachWidget(id, info)
             } else if (id != AppWidgetManager.INVALID_APPWIDGET_ID) {
                 widgetHost.deleteAppWidgetId(id)
+                pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
                 if (requestCode == REQ_PICK_WIDGET) {
                     Toast.makeText(
                         this,
@@ -390,25 +695,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun removeWidgetSilently() {
-        if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            widgetHost.deleteAppWidgetId(widgetId)
-            widgetId = AppWidgetManager.INVALID_APPWIDGET_ID
-        }
-        widgetContainer.removeAllViews()
-        widgetContainer.visibility = View.GONE
-    }
-
     // ---------- adapter ----------
 
-    inner class AppAdapter(
-        private var items: MutableList<AppEntry>,
-        private val mode: Mode
-    ) : RecyclerView.Adapter<AppAdapter.Holder>() {
+    inner class CellAdapter(
+        private var items: MutableList<Cell>,
+        private val onCell: (Cell, Boolean) -> Unit
+    ) : RecyclerView.Adapter<CellAdapter.Holder>() {
 
         var labelsOn: Boolean = prefs.getBoolean(KEY_LABELS, true)
 
-        fun replace(newItems: List<AppEntry>) {
+        fun replace(newItems: List<Cell>) {
             items = newItems.toMutableList()
             notifyDataSetChanged()
         }
@@ -427,12 +723,12 @@ class MainActivity : Activity() {
         override fun getItemCount(): Int = items.size
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
-            val entry = items[position]
-            holder.icon.setImageBitmap(entry.icon)
-            holder.label.text = entry.label
+            val cell = items[position]
+            holder.icon.setImageBitmap(cell.icon)
+            holder.label.text = cell.label
             holder.label.visibility = if (labelsOn) View.VISIBLE else View.GONE
-            holder.itemView.setOnClickListener { launch(entry) }
-            holder.itemView.setOnLongClickListener { showEntryMenu(entry, mode); true }
+            holder.itemView.setOnClickListener { onCell(cell, false) }
+            holder.itemView.setOnLongClickListener { onCell(cell, true); true }
         }
     }
 }

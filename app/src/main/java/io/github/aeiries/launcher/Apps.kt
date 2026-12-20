@@ -2,19 +2,26 @@ package io.github.aeiries.launcher
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 
-/** One launchable app, with its Jarvis-themed icon already rendered. */
+/**
+ * One launchable entry. Real apps carry package/activity; web apps carry a URL
+ * and a key like "web:vita". [key] is how home/dock/folder lists refer to it.
+ */
 data class AppEntry(
     val label: String,
     val packageName: String,
     val activityName: String,
-    val icon: Bitmap
-)
+    val icon: Bitmap,
+    val url: String? = null
+) {
+    /** Web entries store their "web:..." key in packageName, so key is uniform. */
+    val key: String get() = packageName
+    val isWeb: Boolean get() = url != null
+}
 
 object Apps {
 
@@ -96,8 +103,50 @@ object Apps {
         return result.sortedBy { it.label.lowercase() }
     }
 
-    fun findByPackage(apps: List<AppEntry>, pkg: String): AppEntry? =
-        apps.firstOrNull { it.packageName == pkg }
+    /** His own web apps, with their drawn glyphs, opening in the browser. */
+    fun webApps(context: Context): List<AppEntry> {
+        data class Web(val key: String, val label: String, val glyph: Int, val url: String)
+        val defs = listOf(
+            Web("web:vita", "Vita", R.drawable.ic_vita,
+                "https://aeiries.github.io/shot-and-weight-tracker/"),
+            Web("web:issuezero", "Issue Zero", R.drawable.ic_issuezero,
+                "https://aeiries.github.io/issue-zero/"),
+            Web("web:haven", "Haven", R.drawable.ic_haven,
+                "https://aeiries.github.io/haven/"),
+            Web("web:bills", "Bill Organizer", R.drawable.ic_billorganizer,
+                "https://aeiries.github.io/bill-organizer/"),
+            Web("web:passwords", "Password Manager", R.drawable.ic_passwordmanager,
+                "https://aeiries.github.io/password-manager/"),
+            Web("web:house", "House Details", R.drawable.ic_housedeetails,
+                "https://aeiries.github.io/house-details/")
+        )
+        return defs.mapNotNull { w ->
+            val icon = loadBitmap(context, w.glyph, ICON_PX) ?: return@mapNotNull null
+            AppEntry(w.label, w.key, "", icon, w.url)
+        }
+    }
+
+    fun plate(context: Context): Bitmap? = loadBitmap(context, R.drawable.iconback, ICON_PX)
+
+    /** Folder face: the plate with up to 4 member icons in a 2x2 mini-grid. */
+    fun folderIcon(context: Context, members: List<Bitmap>): Bitmap? {
+        val plateBmp = plate(context) ?: return null
+        if (members.isEmpty()) return plateBmp
+        val out = plateBmp.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(out)
+        val cell = (ICON_PX * 0.34f).toInt()
+        val gap = (ICON_PX * 0.06f).toInt()
+        val total = cell * 2 + gap
+        val start = (ICON_PX - total) / 2f
+        val shown = members.take(4)
+        for ((i, bmp) in shown.withIndex()) {
+            val x = start + (i % 2) * (cell + gap)
+            val y = start + (i / 2) * (cell + gap)
+            val scaled = Bitmap.createScaledBitmap(bmp, cell, cell, true)
+            canvas.drawBitmap(scaled, x, y, null)
+        }
+        return out
+    }
 
     private fun loadBitmap(context: Context, resId: Int, size: Int): Bitmap? {
         val d = try {
